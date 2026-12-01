@@ -26,11 +26,19 @@ Load allocation splits from a file instead of typing them on the Deals page, for
 
 ### Multicurrency
 
-Bill back expenses that aren't in USD, and invoice billback customers in their own currency.
+Bill back expenses for entities whose currency isn't USD, such as a GBP or CAD entity.
 
-**Why:** Rekindle assumes USD throughout today: amounts are formatted as USD in the dashboard, invoice PDF and reports, and invoices are written without a currency or exchange rate.
+**Why:** Rekindle assumes USD throughout today: amounts are formatted as USD in the dashboard, invoice PDF and reports, and invoices are written without a currency.
 
-**Scope:** to be defined.
+**Scope:**
+
+- **The invoice is in the entity's currency.** An invoice from a GBP entity is in GBP; from a CAD entity, in CAD.
+- **Reports follow the entity too.** The invoice PDF, Billback Queue, Approvals, Invoices, Reclass and Dashboard show each entity's amounts in its own currency.
+
+**Open questions:**
+
+- A bill entered in a currency other than its entity's: convert at the bill's exchange rate, or keep the bill's currency?
+- Firm-wide totals on the Dashboard across entities with different currencies: show them per currency, or convert to one?
 
 **Status:** not started.
 
