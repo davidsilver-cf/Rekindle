@@ -24,6 +24,24 @@ Load allocation splits from a file instead of typing them on the Deals page, for
 
 **Status:** not started; wait for the go-ahead.
 
+### Multicurrency
+
+Bill back expenses that aren't in USD, and invoice billback customers in their own currency.
+
+**Why:** Rekindle assumes USD throughout today: amounts are formatted as USD in the dashboard, invoice PDF and reports, and invoices are written without a currency or exchange rate.
+
+**Scope:** to be defined.
+
+**Status:** not started.
+
+### Billing back time
+
+Bill back time (not just expenses) to deals and billback customers.
+
+**Scope:** to be defined.
+
+**Status:** not started.
+
 ## Asks of Campfire
 
 Platform limits Rekindle works around today, to raise with Campfire's team.
