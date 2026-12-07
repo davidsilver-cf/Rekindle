@@ -17,7 +17,7 @@ import { pathToFileURL } from 'node:url';
 import { listBills, getBill, updateBill, createInvoice, uploadFile, getInvoice, updateInvoice, createJournalEntry, listExpenseAccounts, listTags, createTag, createCustomer, findCustomerByName, entityInvoiceMessage, listInvoices, entityLogo, fetchLogo, renameTag, retireTag, tagUsage } from './campfire.js';
 import { dashboardData } from './dashboard.js';
 import { dashboardPage, dashboardCsv } from './dashboard-ui.js';
-import { validateNewDeal, createDeal } from './newdeal.js';
+import { validateNewDeal, createDeal, ensureCompany, ensureDealTag } from './newdeal.js';
 import { waitingLines, prepareReclass, startReclass, advanceReclass, todayISO, matchAccount } from './reclass.js';
 import { processBills } from './process.js';
 import { planBills, planLine, customersFor } from './engine.js';
@@ -26,7 +26,7 @@ import { verifySignature } from './webhook.js';
 import { loadConfig, writeEnabled, demoMode } from './config.js';
 import { validateSetup, validateOwners } from './setup.js';
 import { queuePage, dealsPage, approvalsPage, invoicesPage, confirmInvoicesPage, loginPage, readFilters, settingsPage, panelPage, linkPage, reclassPage, confirmReclassPage, newDealPage, allocationsPage, deleteDealPage, importPage } from './ui.js';
-import { planImport, templateCsv, readUpload, looksLikeExcel } from './import.js';
+import { planImport, templateCsv, readUpload, looksLikeExcel, resolveCreated } from './import.js';
 import { SESSION_COOKIE, makeSession, readSession, sessionCookie, cookieValue, isAdmin, allowedToSignIn, allowedWorkspace, linkedEmail, LINK_COOKIE, makeLinkToken, readLinkToken, isUnlinkedCampfireUser, setSettingsAdmins, envAdmins } from './session.js';
 import { googleConfigured, startLogin, finishLogin } from './google.js';
 import { oauthConfigured, startAuth, finishAuth, verifyContext, revoke, discovery } from './campfire-oauth.js';
@@ -268,7 +268,7 @@ const SCREENS = {
     : url.searchParams.has('saved') ? { ok: true, text: 'Deal setup saved. The queue and approvals use it right away.' }
       : url.searchParams.has('renamed') ? { ok: true, text: 'Deal renamed, here and on its Deals tag in Campfire.' }
         : url.searchParams.has('deleted') ? { ok: true, text: `Deal "${url.searchParams.get('deleted')}" deleted: its Deals tag is retired in Campfire and its setup removed here.` }
-          : url.searchParams.has('imported') ? { ok: true, text: `Imported setup for ${Number(url.searchParams.get('imported')) || 0} deal${url.searchParams.get('imported') === '1' ? '' : 's'}. The queue and approvals use it right away.` } : null),
+          : url.searchParams.has('imported') ? { ok: true, text: `Imported setup for ${Number(url.searchParams.get('imported')) || 0} deal${url.searchParams.get('imported') === '1' ? '' : 's'}${Number(url.searchParams.get('new')) ? `, ${Number(url.searchParams.get('new'))} of them new in Campfire` : ''}. The queue and approvals use it right away.` } : null),
   '/allocations': (ctx, url) => {
     const s = url.searchParams;
     const text = s.has('created') ? 'Allocation created. Pick it in each Allocation deal\'s Setup.' : s.has('saved') ? 'Allocation saved. Every deal using it follows from now on.' : s.has('deleted') ? 'Allocation deleted.' : null;
@@ -1064,14 +1064,16 @@ async function handle(req, res) {
   //   GET  /deals/import               upload form
   //   GET  /deals/import/template.csv  the columns, with example rows
   //   POST /deals/import/preview       what would change, or every problem
-  //   POST /deals/import/save          re-checks the same file, then saves it
+  //   POST /deals/import/save          re-checks the same file, creates any new
+  //                                    deals and companies in Campfire, then saves
   if (url.pathname === '/deals/import' || url.pathname.startsWith('/deals/import/')) {
     if (!user) return redirect(res, '/login');
     if (!isAdmin(user)) return send(res, 403, 'Only admins can import deals.');
     const ctx = { ...(await screenContext(user)), embed, theme: res.rekindleTheme, path: '/deals/import' };
+    const canCreate = !ctx.demo && writeEnabled();
     if (req.method === 'GET' && url.pathname === '/deals/import') return html(res, importPage(ctx));
     if (req.method === 'GET' && url.pathname === '/deals/import/template.csv') {
-      return send(res, 200, templateCsv(ctx.config), 'text/csv; charset=utf-8', { 'Content-Disposition': 'attachment; filename="rekindle-deals-import.csv"', 'Cache-Control': 'no-store' });
+      return send(res, 200, templateCsv(ctx.config, { example: true }), 'text/csv; charset=utf-8', { 'Content-Disposition': 'attachment; filename="rekindle-deals-import.csv"', 'Cache-Control': 'no-store' });
     }
     if (req.method !== 'POST' || !['/deals/import/preview', '/deals/import/save'].includes(url.pathname)) return send(res, 405, 'Method not allowed');
     let upload;
@@ -1080,20 +1082,50 @@ async function handle(req, res) {
     const { text, filename } = upload;
     if (looksLikeExcel(text, filename)) return html(res, importPage(ctx, { error: 'That looks like an Excel file. In Excel, use File › Save As › CSV, then upload the CSV (or copy the cells and paste them).' }), 400);
     if (!text.trim()) return html(res, importPage(ctx, { error: 'Choose a CSV file, or paste the rows.' }), 400);
-    const result = planImport(text, ctx.config);
+    const result = planImport(text, ctx.config, { approvers: ctx.approvers });
     const changing = result.deals.filter((d) => d.change !== 'No change');
+    const creating = result.newDeals.length + result.newCompanies.length;
+    const page = (extra = {}, status = 200) => html(res, importPage(ctx, { result, text, filename, canCreate, ...extra }), status);
     if (url.pathname === '/deals/import/preview' || upload.fields.get('confirm') !== 'yes' || result.errors.length || !changing.length) {
-      return html(res, importPage(ctx, { result, text, filename }), result.errors.length ? 400 : 200);
+      return page({}, result.errors.length ? 400 : 200);
     }
-    const items = changing.map((d) => ({ dealsTagId: d.deal.dealsTagId, name: d.deal.dealsTag, setup: d.setup, owners: d.owners, approver: d.approver }));
+    if (creating && !canCreate) return page({}, 400);
+    if (creating && upload.fields.get('createNew') !== 'yes') return page({ error: 'Tick the box to confirm creating the new deals and companies in Campfire.' }, 400);
+
+    // 1. Campfire: new companies, then new Deals tags. Each is looked up by
+    //    name first, so trying again after a failure reuses what was made.
+    const store = await getStore();
+    const api = { createTag, createCustomer, findCustomerByName, listTags };
+    const done = [];
+    const say = (event, extra = {}) => console.log(JSON.stringify({ event, via: 'import', ...extra }));
+    const companies = new Map();
+    const dealIds = new Map();
     try {
-      await (await getStore()).importSetups(items, user.email, { deals: items.map((i) => i.name), rows: changing.reduce((t, d) => t + d.rows.length, 0) });
+      if (result.newCompanies.length) {
+        const tags = await listTags(ctx.config.tagGroups.billbackCustomer);
+        for (const c of result.newCompanies) companies.set(c.tempId, await ensureCompany({ name: c.name, email: c.email }, { config: ctx.config, store, api, user, tags, done, say }));
+      }
+      if (result.newDeals.length) {
+        const tags = await listTags(ctx.config.tagGroups.deals);
+        for (const d of result.deals.filter((x) => x.deal.new)) dealIds.set(d.deal.dealsTagId, (await ensureDealTag(d.deal.dealsTag, { config: ctx.config, api, tags, done, say })).id);
+      }
+    } catch (err) {
+      console.log(JSON.stringify({ event: 'import_create_failed', error: err.message, done }));
+      return page({ error: `Campfire refused part of this: ${err.message}. Nothing was saved in Rekindle.${done.length ? ` Already done in Campfire (kept, and reused when you try again): ${done.join('; ')}.` : ''}` }, 502);
+    }
+
+    // 2. Rekindle: every deal's setup, owners and approver, in one go.
+    const items = resolveCreated(changing, dealIds, companies);
+    try {
+      await store.importSetups(items, user.email, { deals: items.map((i) => i.name), created: done, rows: changing.reduce((t, d) => t + d.rows.length, 0) });
+      for (const i of items.filter((x) => x.isNew)) await store.audit(user.email, 'deal_created', { name: i.name, dealsTagId: i.dealsTagId, billingType: i.setup.billingType, via: 'import' });
     } catch (err) {
       console.log(JSON.stringify({ event: 'import_failed', error: err.message }));
-      return html(res, importPage(ctx, { result, text, filename, error: `Nothing was saved: ${err.message}` }), 500);
+      return page({ error: `Nothing was saved in Rekindle: ${err.message}.${done.length ? ` Created in Campfire (reused when you try again): ${done.join('; ')}.` : ''}` }, 500);
     }
-    console.log(JSON.stringify({ event: 'deals_imported', by: user.email, deals: items.length }));
-    return redirect(res, `/deals?imported=${items.length}`);
+    console.log(JSON.stringify({ event: 'deals_imported', by: user.email, deals: items.length, created: done.length }));
+    const newCount = items.filter((i) => i.isNew).length;
+    return redirect(res, `/deals?imported=${items.length}${newCount ? `&new=${newCount}` : ''}`);
   }
 
   // ---- Rename or delete a deal (its Deals tag in Campfire, and its setup here)

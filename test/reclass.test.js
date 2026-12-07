@@ -389,3 +389,47 @@ test('a saved allocation that has split invoiced or reclassed lines can\'t be de
   assert.equal(del.status, 400);
   assert.match(await del.text(), /kept for the record/);
 });
+
+test('Import: new deals and companies are created in Campfire on save, set up, and never duplicated', async () => {
+  const csv = 'Deal,Billing type,Billback customer,%,Customer email,Approver\n'
+    + 'Project Nova,Deal,Nova Holdings,,ap@nova.com,pat@campfire.ai\n'
+    + 'Project Orion,Allocation,Fund II Main,60,,\n'
+    + 'Project Orion,Allocation,Orion Co-Invest LP,40,,\n';
+  const upload = (form) => { const fd = new FormData(); for (const [k, v] of Object.entries(form)) fd.append(k, v); return fetch(`${base}/deals/import/preview`, { method: 'POST', redirect: 'manual', headers: { cookie: admin() }, body: fd }); };
+  const preview = await (await upload({ csv })).text();
+  assert.match(preview, /Created in Campfire when you save/);
+  assert.match(preview, /2 new deals<\/b> \(a Deals tag each\): Project Nova, Project Orion/);
+  assert.match(preview, /2 new companies<\/b>.*Nova Holdings <span class="muted">\(ap@nova\.com\)<\/span>, Orion Co-Invest LP/s);
+  assert.match(preview, /name="createNew" value="yes" required> Create 2 deals and 2 companies in Campfire/);
+
+  const before = { tags: sent.tags.length, customers: sent.customers.length };
+  // Not confirmed: nothing created.
+  let r = await post('/deals/import/save', { csv, confirm: 'yes' });
+  assert.equal(r.status, 400);
+  assert.match(await r.text(), /Tick the box/);
+  assert.equal(sent.tags.length, before.tags);
+
+  r = await post('/deals/import/save', { csv, confirm: 'yes', createNew: 'yes' });
+  assert.equal(r.status, 303);
+  assert.equal(r.headers.get('location'), '/deals?imported=2&new=2');
+  const made = sent.customers.slice(before.customers);
+  assert.deepEqual(made.map((c) => [c.name, c.email]), [['Nova Holdings', 'ap@nova.com'], ['Orion Co-Invest LP', undefined]]);
+  assert.deepEqual(sent.tags.slice(before.tags).map((t) => [t.name, t.group]), [['Nova Holdings', 46612], ['Orion Co-Invest LP', 46612], ['Project Nova', 46588], ['Project Orion', 46588]]);
+
+  const nova = await (await get('/deals?deal=Project%20Nova')).text();
+  assert.match(nova, /Deal · bills Nova Holdings/);
+  assert.match(nova, /<b>pat@campfire\.ai<\/b> approves/);
+  const orion = await (await get('/deals?deal=Project%20Orion&imported=2&new=2')).text();
+  assert.match(orion, /2 of them new in Campfire/);
+  assert.match(orion, /Orion Co-Invest LP<\/td>.*<b>40%<\/b>/s);
+  // The new Billback Customer is linked to its new Campfire customer.
+  const { loadConfig } = await import('../src/config.js');
+  assert.equal((await loadConfig()).billbackCustomers.find((c) => c.name === 'Orion Co-Invest LP').customerId, made[1].id);
+
+  // The same file again: everything exists now, nothing new is created.
+  const again = await (await upload({ csv })).text();
+  assert.doesNotMatch(again, /Created in Campfire when you save/);
+  assert.match(again, /already matches/);
+  assert.equal(sent.customers.length, before.customers + 2);
+  assert.equal(sent.tags.length, before.tags + 4);
+});

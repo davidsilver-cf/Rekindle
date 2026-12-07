@@ -270,12 +270,17 @@ test('import deals from CSV: admins only, preview flags problems, save applies t
     return fetch(base + path, { method: 'POST', redirect: 'manual', headers: { cookie: admin }, body: fd });
   };
   // Problems: nothing saved, every row named.
-  const bad = await upload('Deal,Billing type,Billback customer,%\nProject Atlas,Fund,Nobody,\nNope,Deal,Fund I,\n');
+  const bad = await upload('Deal,Billing type,Billback customer,%\nProject Atlas,Fund,,\nFund I,Fund,Fund I,50\n');
   assert.equal(bad.status, 400);
   const badHtml = await bad.text();
   assert.match(badHtml, /2 problems to fix/);
-  assert.match(badHtml, /no billback customer called &quot;Nobody&quot;/);
+  assert.match(badHtml, /a Fund deal needs its billback customer/);
   assert.doesNotMatch(badHtml, /action="\/deals\/import\/save"/);
+  // New deals or companies need writing to Campfire on (it's off here).
+  const fresh = await (await upload('Deal,Billing type,Billback customer\nProject Nova,Deal,Nova Holdings\n')).text();
+  assert.match(fresh, /needs a live Campfire connection with writing on/);
+  assert.doesNotMatch(fresh, /action="\/deals\/import\/save"/);
+  assert.equal((await post('/deals/import/save', { csv: 'Deal,Billing type,Billback customer\nProject Nova,Deal,Nova Holdings\n', confirm: 'yes', createNew: 'yes' }, admin)).status, 400);
   // An Excel file is turned away with how to fix it.
   assert.match(await (await upload('PK\u0003\u0004junk', '/deals/import/preview', 'deals.xlsx')).text(), /Save As › CSV/);
 

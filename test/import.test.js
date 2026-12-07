@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { effectiveConfig } from '../src/setup.js';
-import { parseCsv, parseDate, planImport, templateCsv, readUpload, looksLikeExcel } from '../src/import.js';
+import { parseCsv, parseDate, planImport, templateCsv, readUpload, looksLikeExcel, resolveCreated } from '../src/import.js';
 
 const base = JSON.parse(readFileSync(new URL('../config/rekindle.json', import.meta.url), 'utf8'));
 // The starter deals plus Project Atlas (a Deals tag with no setup yet).
@@ -63,29 +63,69 @@ test('re-importing the current setup is "No change"', () => {
   const r = planImport(`${HEAD}Deal XYZ,Deal,Deal XYZ,,,,,\n`, config);
   assert.deepEqual(r.errors, []);
   assert.equal(r.deals[0].change, 'No change');
+  // A new approver alone is a change.
+  const a = `${HEAD}Deal XYZ,Deal,Deal XYZ,,,,,ann@campfire.ai\n`;
+  assert.equal(planImport(a, config).deals[0].change, 'Changed');
+  assert.equal(planImport(a, config, { approvers: new Map([[1027801, 'Ann@campfire.ai']]) }).deals[0].change, 'No change');
 });
 
 test('every problem is reported with its row, and nothing is planned for a broken deal', () => {
   const csv = HEAD + [
-    'Project Nope,Deal,Fund I,,,,,',                        // 2: unknown deal
-    'Project Atlas,Deal,Fund Nine,,,,,',                    // 3: unknown customer
-    'Fund II,Allocation,Fund II Main,60,,,,',               // 4: totals 90%
-    'Fund II,Allocation,Fund II Co-Invest,30,,,,',          // 5
-    'Fund I,Fund,Fund I,50,,,,',                            // 6: Fund at 50%
-    'Deal XYZ,Allocaton,Deal XYZ,100,,,,',                  // 7: bad type
-    'Fund II - Employees Only,Allocation,Fund I,100,,13/40/2026,,', // 8: bad date
-    ',Deal,Fund I,,,,,',                                    // 9: no deal
+    'Project Atlas,Deal,,,,,,',                             // 2: Deal with no customer
+    'Fund II,Allocation,Fund II Main,60,,,,',               // 3: totals 90%
+    'Fund II,Allocation,Fund II Co-Invest,30,,,,',          // 4
+    'Fund I,Fund,Fund I,50,,,,',                            // 5: Fund at 50%
+    'Deal XYZ,Allocaton,Deal XYZ,100,,,,',                  // 6: bad type
+    'Fund II - Employees Only,Allocation,Fund I,100,,13/40/2026,,', // 7: bad date
+    ',Deal,Fund I,,,,,',                                    // 8: no deal
+    'Project Nova,,Fund I,,,,,',                            // 9: new deal, no type
   ].join('\n');
   const r = planImport(csv, config);
   assert.equal(r.deals.length, 0);
+  assert.deepEqual(r.newDeals, []);
   const all = r.errors.join('\n');
-  assert.match(all, /Row 2: no deal called "Project Nope"/);
-  assert.match(all, /Row 3 \(Project Atlas\): no billback customer called "Fund Nine"/);
+  assert.match(all, /Row 2 \(Project Atlas\): a Deal deal needs its billback customer/);
   assert.match(all, /Fund II: Owners total 90%; they must total 100%/);
-  assert.match(all, /Row 6 \(Fund I\): a Fund deal bills 100%/);
-  assert.match(all, /Row 7 \(Deal XYZ\): "Allocaton" isn't a billing type/);
-  assert.match(all, /Row 8 .*Effective from "13\/40\/2026" isn't a date/);
-  assert.match(all, /Row 9: no deal name/);
+  assert.match(all, /Row 5 \(Fund I\): a Fund deal bills 100%/);
+  assert.match(all, /Row 6 \(Deal XYZ\): "Allocaton" isn't a billing type/);
+  assert.match(all, /Row 7 .*Effective from "13\/40\/2026" isn't a date/);
+  assert.match(all, /Row 8: no deal name/);
+  assert.match(all, /Project Nova: give a billing type/);
+});
+
+test('deals and customers not found are planned as new, to create in Campfire', () => {
+  const csv = 'Deal,Billing type,Billback customer,%,Customer email\n' + [
+    'Project Nova,Deal,Nova Holdings,,ap@nova.com',
+    'Project Orion,Allocation,Fund II Main,50,',
+    'Project Orion,Allocation,Orion Co-Invest LP,50,',
+    'Fund II,Allocation,Fund II Main,80,',
+    'Fund II,Allocation,orion co-invest lp,20,',
+  ].join('\n');
+  const r = planImport(csv, config);
+  assert.deepEqual(r.errors, []);
+  assert.deepEqual(r.newDeals, ['Project Nova', 'Project Orion']);
+  assert.deepEqual(r.newCompanies.map((c) => [c.name, c.email]), [['Nova Holdings', 'ap@nova.com'], ['Orion Co-Invest LP', null]]);
+  assert.deepEqual(r.deals.map((d) => [d.deal.dealsTag, d.before, d.change]), [
+    ['Fund II', 'Allocation · 3 owner rows', 'Changed'], ['Project Nova', 'Not in Campfire yet', 'New deal'], ['Project Orion', 'Not in Campfire yet', 'New deal'],
+  ]);
+  // The same new company in two deals is one company.
+  const orion = r.newCompanies[1].tempId;
+  assert.equal(r.deals[0].owners[1].customer.billbackTagId, orion);
+  assert.equal(r.deals[2].owners[1].customer.billbackTagId, orion);
+  // After Campfire creates them, the real ids go in.
+  const out = resolveCreated(r.deals, new Map([[r.deals[1].deal.dealsTagId, 501], [r.deals[2].deal.dealsTagId, 502]]),
+    new Map([[r.newCompanies[0].tempId, { name: 'Nova Holdings', billbackTagId: 601, customerId: 701 }], [orion, { name: 'Orion Co-Invest LP', billbackTagId: 602, customerId: 702 }]]));
+  assert.deepEqual(out.map((d) => [d.name, d.dealsTagId, d.isNew]), [['Fund II', 1027965, false], ['Project Nova', 501, true], ['Project Orion', 502, true]]);
+  assert.equal(out[1].setup.customer.billbackTagId, 601);
+  assert.deepEqual(out[2].owners.map((o) => o.customer.billbackTagId), [1027955, 602]);
+});
+
+test('a new name close to an existing one is flagged as a likely typo', () => {
+  const r = planImport(HEAD + 'Fund 11 - Employees Only,Fund,Fund II Employes Only,,,,,\n', config);
+  assert.deepEqual(r.errors, []);
+  assert.match(r.warnings.join(' '), /New deal "Fund 11 - Employees Only" looks like the existing deal "Fund II - Employees Only"/);
+  assert.match(r.warnings.join(' '), /New company "Fund II Employes Only" \(row 2\) looks like the existing billback customer "Fund II Employees Only"/);
+  assert.deepEqual(planImport(HEAD + 'Project Nova,Deal,Nova Holdings,,,,,\n', config).warnings, []);
 });
 
 test('overlapping periods are caught; two rows for a Deal deal are refused', () => {
@@ -99,7 +139,7 @@ test('missing columns, empty files and the template', () => {
   assert.match(planImport('Name,Who\nx,y\n', config).errors[0], /"Deal" and "Billback customer"/);
   assert.match(planImport('', config).errors[0], /empty/);
   const t = templateCsv(config);
-  assert.match(t.split('\r\n')[0], /^Deal,Billing type,Billback customer,%,\$ amount,Effective from,Effective to,Approver$/);
+  assert.match(t.split('\r\n')[0], /^Deal,Billing type,Billback customer,%,\$ amount,Effective from,Effective to,Approver,Customer email$/);
   // The template's own example rows import cleanly.
   assert.deepEqual(planImport(t, config).errors, []);
 });

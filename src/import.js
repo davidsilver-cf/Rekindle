@@ -1,11 +1,15 @@
 // Import deal setup and allocation splits from a CSV file.
 //
 // One row per owner. Columns (header names are matched loosely):
-//   Deal              the Deals tag name (must already exist)
+//   Deal              the Deals tag name; a deal not in Campfire yet is
+//                     created there (its Deals tag) when the file is saved
 //   Billing type      Deal, Fund, Allocation or Expense (blank = Allocation
 //                     when the row has a % or $ amount)
 //   Billback customer who the row bills (Deal/Fund: the one customer;
-//                     Allocation: one owner per row; Expense: blank)
+//                     Allocation: one owner per row; Expense: blank). A name
+//                     not found is a new company: its Campfire customer and
+//                     Billback Customer tag are created on save
+//   Customer email    optional billing email for a new company
 //   %                 Allocation share (or leave blank and give $ amount)
 //   $ amount          Allocation share as dollars (optional)
 //   Effective from    blank = from the start
@@ -13,7 +17,8 @@
 //   Approver          optional email; blank leaves the approver as it is
 //
 // Nothing is saved unless every row checks out: the preview lists every
-// problem, and confirming re-reads the file against fresh setup.
+// problem and everything that would be created in Campfire, and confirming
+// re-reads the file against fresh setup.
 import { BILLING_TYPES, validateOwners } from './setup.js';
 
 const EMAIL_RE = /^[^\s@<>"']+@[^\s@<>"']+\.[^\s@<>"']+$/;
@@ -32,12 +37,13 @@ const COLUMNS = {
   start: ['effective from', 'from', 'start', 'start date', 'effective date'],
   end: ['effective to', 'to', 'end', 'end date'],
   approver: ['approver', 'approver email'],
+  customerEmail: ['customer email', 'billing email', 'company email'],
 };
-const HEADER = ['Deal', 'Billing type', 'Billback customer', '%', '$ amount', 'Effective from', 'Effective to', 'Approver'];
+const HEADER = ['Deal', 'Billing type', 'Billback customer', '%', '$ amount', 'Effective from', 'Effective to', 'Approver', 'Customer email'];
 
 // A CSV file to fill in: the columns, and example rows built from real
 // names when there are some.
-export function templateCsv(config = null) {
+export function templateCsv(config = null, { example = false } = {}) {
   const deals = config?.deals || [];
   const custs = config?.billbackCustomers || [];
   const alloc = deals.find((d) => d.billingType === 'Allocation')?.dealsTag || deals[0]?.dealsTag || 'Project Atlas';
@@ -46,12 +52,14 @@ export function templateCsv(config = null) {
   const c2 = custs[1]?.name || 'Fund II Co-Invest';
   const rows = [
     HEADER,
-    [single, 'Deal', c1, '', '', '', '', ''],
-    [alloc, 'Allocation', c1, '60', '', '', '2026-06-30', ''],
-    [alloc, 'Allocation', c2, '40', '', '', '2026-06-30', ''],
-    [alloc, 'Allocation', c1, '50', '', '2026-07-01', '', ''],
-    [alloc, 'Allocation', c2, '50', '', '2026-07-01', '', ''],
+    [single, 'Deal', c1, '', '', '', '', '', ''],
+    [alloc, 'Allocation', c1, '60', '', '', '2026-06-30', '', ''],
+    [alloc, 'Allocation', c2, '40', '', '', '2026-06-30', '', ''],
+    [alloc, 'Allocation', c1, '50', '', '2026-07-01', '', '', ''],
+    [alloc, 'Allocation', c2, '50', '', '2026-07-01', '', '', ''],
   ];
+  // A new deal billing a new company, both created in Campfire on save.
+  if (example) rows.push(['Project Example (new deal)', 'Deal', 'Example Holdings (new company)', '', '', '', '', '', 'ap@example.com']);
   return rows.map((r) => r.map(csvCell).join(',')).join('\r\n') + '\r\n';
 }
 const csvCell = (v) => (/[",\r\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : String(v));
@@ -103,12 +111,19 @@ export function parseDate(v) {
 const cleanNumber = (v) => String(v ?? '').replace(/[$,%\s]/g, '');
 
 // Check a file against the current setup. Returns
-//   { errors: [text], deals: [{ deal, setup, owners, approver, rows, before, change }] }
+//   { errors: [text], warnings: [text],
+//     deals: [{ deal, setup, owners, approver, rows, before, change }],
+//     newDeals: [name], newCompanies: [{ name, email, tempId }] }
 // where errors name the row (spreadsheet row number, header = row 1).
-export function planImport(text, config) {
+// Deals and companies not found are planned as new, with negative temporary
+// ids (deal.dealsTagId, customer.billbackTagId) that the save swaps for the
+// real ones once Campfire has created them.
+export function planImport(text, config, { approvers = new Map() } = {}) {
   const errors = [];
+  const warnings = [];
   const table = parseCsv(text);
-  if (!table.length) return { errors: ['The file is empty.'], deals: [] };
+  const none = (e) => ({ errors: [e], warnings: [], deals: [], newDeals: [], newCompanies: [] });
+  if (!table.length) return none('The file is empty.');
   const header = table[0].map(norm);
   const col = {};
   for (const [key, names] of Object.entries(COLUMNS)) {
@@ -117,14 +132,14 @@ export function planImport(text, config) {
   }
   const missing = ['deal', 'customer'].filter((k) => col[k] === undefined);
   if (missing.length) {
-    return { errors: [`The first row must be the column names, including ${missing.map((k) => (k === 'deal' ? '"Deal"' : '"Billback customer"')).join(' and ')}. Download the template to see them.`], deals: [] };
+    return none(`The first row must be the column names, including ${missing.map((k) => (k === 'deal' ? '"Deal"' : '"Billback customer"')).join(' and ')}. Download the template to see them.`);
   }
   if (col.percent === undefined && col.amount === undefined && col.billingType === undefined) {
-    return { errors: ['Add a "%" column (or "Billing type" for Deal, Fund and Expense deals).'], deals: [] };
+    return none('Add a "%" column (or "Billing type" for Deal, Fund and Expense deals).');
   }
   const body = table.slice(1);
-  if (!body.length) return { errors: ['The file has column names but no rows.'], deals: [] };
-  if (body.length > MAX_ROWS) return { errors: [`The file has ${body.length} rows; import at most ${MAX_ROWS} at a time.`], deals: [] };
+  if (!body.length) return none('The file has column names but no rows.');
+  if (body.length > MAX_ROWS) return none(`The file has ${body.length} rows; import at most ${MAX_ROWS} at a time.`);
 
   const dealsByName = new Map(config.deals.map((d) => [norm(d.dealsTag), d]));
   const custsByName = new Map();
@@ -141,11 +156,37 @@ export function planImport(text, config) {
     const get = (k) => (col[k] === undefined ? '' : cells[col[k]] ?? '');
     const dealName = get('deal');
     if (!dealName) { errors.push(`Row ${n}: no deal name.`); return; }
-    const deal = dealsByName.get(norm(dealName));
-    if (!deal) { errors.push(`Row ${n}: no deal called "${dealName}" (deals are Deals tags in Campfire; create it first with New deal).`); return; }
+    let deal = dealsByName.get(norm(dealName));
+    if (!deal) {
+      // Not in Campfire yet: a new deal, created on save.
+      const name = dealName.replace(/\s+/g, ' ');
+      if (name.length > 250) { errors.push(`Row ${n}: deal names can be at most 250 characters.`); return; }
+      deal = { dealsTag: name, dealsTagId: -(dealsByName.size + 1), billingType: null, customer: null, new: true };
+      dealsByName.set(norm(name), deal);
+    }
     if (!groups.has(deal.dealsTagId)) groups.set(deal.dealsTagId, { deal, rows: [] });
-    groups.get(deal.dealsTagId).rows.push({ n, type: get('billingType'), customer: get('customer'), percent: get('percent'), amount: get('amount'), start: get('start'), end: get('end'), approver: get('approver') });
+    groups.get(deal.dealsTagId).rows.push({ n, type: get('billingType'), customer: get('customer'), percent: get('percent'), amount: get('amount'), start: get('start'), end: get('end'), approver: get('approver'), email: get('customerEmail') });
   });
+
+  // New companies: billback customers named in the file but not found.
+  const newCompanies = new Map();
+  const customerFor = (r, rowErr) => {
+    const k = norm(r.customer);
+    const c = custsByName.get(k);
+    if (c === 'ambiguous') { rowErr(r, `more than one billback customer is called "${r.customer}".`); return null; }
+    if (c) return c;
+    const name = r.customer.replace(/\s+/g, ' ');
+    if (name.length > 250) { rowErr(r, 'company names can be at most 250 characters.'); return null; }
+    if (!newCompanies.has(k)) newCompanies.set(k, { name, email: '', tempId: -(newCompanies.size + 1), rows: [] });
+    const nc = newCompanies.get(k);
+    nc.rows.push(r.n);
+    if (r.email) {
+      if (!EMAIL_RE.test(r.email)) rowErr(r, `customer email "${r.email}" isn't an email address.`);
+      else if (nc.email && nc.email.toLowerCase() !== r.email.toLowerCase()) rowErr(r, `"${name}" is given two different customer emails.`);
+      else nc.email = r.email;
+    }
+    return { name, billbackTagId: nc.tempId, customerId: null, campfireId: null, new: true };
+  };
 
   const deals = [];
   for (const { deal, rows } of groups.values()) {
@@ -175,14 +216,10 @@ export function planImport(text, config) {
       else { errors.push(`${deal.dealsTag}: approver "${approvers[0]}" isn't an email address.`); ok = false; }
     }
 
-    // Customers by name.
-    const resolved = rows.map((r) => {
-      if (!r.customer) return null;
-      const c = custsByName.get(norm(r.customer));
-      if (c === 'ambiguous') { rowErr(r, `more than one billback customer is called "${r.customer}".`); ok = false; return null; }
-      if (!c) { rowErr(r, `no billback customer called "${r.customer}" (create it with New deal → New company, or add the Billback Customer tag in Campfire).`); ok = false; return null; }
-      return c;
-    });
+    // Customers by name; one not found is a new company.
+    const before = errors.length;
+    const resolved = rows.map((r) => (r.customer ? customerFor(r, rowErr) : null));
+    if (errors.length > before) ok = false;
 
     let setup = null;
     let owners = [];
@@ -218,7 +255,7 @@ export function planImport(text, config) {
         // The same checks as the Deals screen: shares 0–100, start before
         // end, every period's owners totalling 100% (which also catches
         // overlapping periods), and $ or % but not both in one period.
-        const v = validateOwners(input, config.billbackCustomers);
+        const v = validateOwners(input, [...config.billbackCustomers, ...resolved.filter((c) => c?.new)]);
         if (v.errors.length) { for (const e of v.errors) errors.push(`${deal.dealsTag}: ${e.replace(/^Owner (\d+):/, (_, k) => `row ${rows[Number(k) - 1].n}:`)}`); ok = false; }
         owners = v.rows;
       }
@@ -228,13 +265,77 @@ export function planImport(text, config) {
     deals.push({ deal, setup, owners, approver, rows: rows.map((r) => r.n), before: describeCurrent(deal, config), change: '' });
   }
 
-  for (const d of deals) d.change = changeOf(d, config);
+  for (const d of deals) {
+    d.change = changeOf(d, config);
+    if (d.change === 'No change' && d.approver && d.approver !== String(approvers.get(d.deal.dealsTagId) || '').toLowerCase()) d.change = 'Changed';
+  }
   deals.sort((a, b) => a.deal.dealsTag.localeCompare(b.deal.dealsTag));
-  return { errors, deals };
+
+  // Only what's used by deals that check out gets created.
+  const usedTemp = new Set(deals.flatMap((d) => [d.setup.customer, ...d.owners.map((o) => o.customer)]).filter((c) => c?.new).map((c) => c.billbackTagId));
+  const companies = [...newCompanies.values()].filter((c) => usedTemp.has(c.tempId));
+  const newDeals = deals.filter((d) => d.deal.new).map((d) => d.deal.dealsTag);
+  // A new name that looks like one already there is probably a typo.
+  for (const d of deals.filter((x) => x.deal.new)) {
+    const near = closest(d.deal.dealsTag, config.deals.map((x) => x.dealsTag));
+    if (near) warnings.push(`New deal "${d.deal.dealsTag}" looks like the existing deal "${near}". If it's the same deal, fix the spelling.`);
+  }
+  for (const c of companies) {
+    const near = closest(c.name, config.billbackCustomers.map((x) => x.name));
+    if (near) warnings.push(`New company "${c.name}" (row ${c.rows.join(', ')}) looks like the existing billback customer "${near}". If it's the same, fix the spelling.`);
+  }
+  return { errors, warnings, deals, newDeals, newCompanies: companies.map(({ name, email, tempId }) => ({ name, email: email || null, tempId })) };
+}
+
+// The existing name a new one is probably a misspelling of, if any: the same
+// letters and digits, or one or two edits apart.
+const squash = (x) => norm(x).replace(/[^a-z0-9]/g, '');
+function closest(name, names) {
+  const a = squash(name);
+  if (a.length < 4) return null;
+  let best = null;
+  let bestD = 3;
+  for (const n of names) {
+    const b = squash(n);
+    if (a === b) return n;
+    if (Math.abs(a.length - b.length) > 2) continue;
+    const d = editDistance(a, b, bestD);
+    if (d < bestD) { best = n; bestD = d; }
+  }
+  return bestD <= (a.length >= 8 ? 2 : 1) ? best : null;
+}
+function editDistance(a, b, cap) {
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i];
+    let low = i;
+    for (let j = 1; j <= b.length; j++) {
+      cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+      low = Math.min(low, cur[j]);
+    }
+    if (low >= cap) return cap;
+    prev = cur;
+  }
+  return prev[b.length];
+}
+
+// After Campfire has created them: swap the temporary ids for real ones.
+//   dealIds: Map tempId → Deals tag id; companies: Map tempId → customer
+export function resolveCreated(deals, dealIds, companies) {
+  const fix = (c) => (c?.new ? companies.get(c.billbackTagId) : c);
+  return deals.map((d) => ({
+    dealsTagId: d.deal.new ? dealIds.get(d.deal.dealsTagId) : d.deal.dealsTagId,
+    name: d.deal.dealsTag,
+    setup: { ...d.setup, customer: fix(d.setup.customer) || null },
+    owners: d.owners.map((o) => ({ ...o, customer: fix(o.customer) })),
+    approver: d.approver,
+    isNew: Boolean(d.deal.new),
+  }));
 }
 
 // The deal's setup today, in words.
 function describeCurrent(deal, config) {
+  if (deal.new) return 'Not in Campfire yet';
   if (!deal.billingType) return 'Needs setup';
   if (deal.billingType === 'Allocation') {
     if (deal.allocation) return `Allocation · saved allocation ${deal.allocation.name}`;
@@ -248,7 +349,9 @@ function describeCurrent(deal, config) {
 // New, Changed or No change, comparing with the current setup.
 function changeOf(d, config) {
   const { deal, setup, owners } = d;
+  if (deal.new) return 'New deal';
   if (!deal.billingType) return 'New setup';
+  if (owners.some((o) => o.customer?.new) || setup.customer?.new) return 'Changed';
   if (deal.billingType !== setup.billingType) return 'Changed';
   if (setup.billingType === 'Deal' || setup.billingType === 'Fund') {
     return Number(deal.customer?.billbackTagId) === Number(setup.customer?.billbackTagId) ? 'No change' : 'Changed';

@@ -10,9 +10,9 @@ What's planned for Rekindle, what we need from Campfire, and what still needs ch
 
 ### Import splits (December 2026)
 
-Admins can load deal setup and allocation splits from a CSV file on **Deals → Import**, with a template, a preview that flags every problem by row, and an all-or-nothing save to the audit log. See the [Implementation Guide](IMPLEMENTATION.md#step-4--set-up-deals-test-go-live).
+Admins can load deals, their setup and allocation splits from a CSV file on **Deals → Import**, with a template, a preview that flags every problem by row, and an all-or-nothing save to the audit log. Deals and billback customers not yet in Campfire are created there on save. See the [Implementation Guide](IMPLEMENTATION.md#step-4--set-up-deals-test-go-live).
 
-**Still to do:** read Excel (.xlsx) files directly; optionally create missing deals and billback customers from the file.
+**Still to do:** read Excel (.xlsx) files directly.
 
 ## Planned
 

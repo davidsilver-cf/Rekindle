@@ -37,33 +37,44 @@ export function validateNewDeal(form, config) {
   return { errors, name, billingType, customer, newCompany, approver: approver || null };
 }
 
+// The Campfire customer and its linked Billback Customer tag, each found by
+// name first and reused, so a retry after a failure never duplicates.
+// tags: the Billback Customer tags already read (kept up to date), or null to read them.
 // api = { createTag, createCustomer, findCustomerByName, listTags }
+export async function ensureCompany(company, { config, store, api, user, tags = null, done = [], say = () => {} }) {
+  let cf = await api.findCustomerByName(company.name).catch(() => null);
+  if (cf) done.push(`Used the existing Campfire customer ${company.name}`);
+  else {
+    cf = await api.createCustomer(company);
+    done.push(`Created the Campfire customer ${company.name}`);
+    say('customer_created', { customerId: cf.id });
+  }
+  const list = tags || (await api.listTags(config.tagGroups.billbackCustomer));
+  const existing = list.find((t) => same(t.name, company.name));
+  const tag = existing || (await api.createTag({ name: company.name, group: config.tagGroups.billbackCustomer, customer: cf.id }));
+  if (!existing) { list.push(tag); done.push(`Created the Billback Customer tag ${company.name}`); say('billback_tag_created', { tagId: tag.id }); }
+  await store.saveCustomerLink(tag.id, cf.id, user.email);
+  return { name: company.name, billbackTagId: tag.id, customerId: cf.id, campfireId: null };
+}
+
+// The Deals tag, found by name first and reused. tags: as for ensureCompany.
+export async function ensureDealTag(name, { config, api, tags = null, done = [], say = () => {} }) {
+  const list = tags || (await api.listTags(config.tagGroups.deals));
+  const existing = list.find((t) => same(t.name, name));
+  if (existing) return existing;
+  const tag = await api.createTag({ name, group: config.tagGroups.deals });
+  list.push(tag);
+  done.push(`Created the Deals tag ${name}`);
+  say('deal_tag_created', { tagId: tag.id });
+  return tag;
+}
+
 export async function createDeal(plan, { config, store, api, user, log = () => {} }) {
   const done = [];
   const say = (event, extra = {}) => log(JSON.stringify({ event, deal: plan.name, ...extra }));
   let customer = plan.customer;
-
-  if (plan.newCompany) {
-    // The Campfire customer.
-    let cf = await api.findCustomerByName(plan.newCompany.name).catch(() => null);
-    if (cf) done.push(`Used the existing Campfire customer ${plan.newCompany.name}`);
-    else {
-      cf = await api.createCustomer(plan.newCompany);
-      done.push(`Created the Campfire customer ${plan.newCompany.name}`);
-      say('customer_created', { customerId: cf.id });
-    }
-    // Its Billback Customer tag.
-    const existing = (await api.listTags(config.tagGroups.billbackCustomer)).find((t) => same(t.name, plan.newCompany.name));
-    const tag = existing || (await api.createTag({ name: plan.newCompany.name, group: config.tagGroups.billbackCustomer, customer: cf.id }));
-    if (!existing) { done.push(`Created the Billback Customer tag ${plan.newCompany.name}`); say('billback_tag_created', { tagId: tag.id }); }
-    await store.saveCustomerLink(tag.id, cf.id, user.email);
-    customer = { name: plan.newCompany.name, billbackTagId: tag.id, customerId: cf.id, campfireId: null };
-  }
-
-  // The Deals tag.
-  const existingDeal = (await api.listTags(config.tagGroups.deals)).find((t) => same(t.name, plan.name));
-  const dealTag = existingDeal || (await api.createTag({ name: plan.name, group: config.tagGroups.deals }));
-  if (!existingDeal) { done.push(`Created the Deals tag ${plan.name}`); say('deal_tag_created', { tagId: dealTag.id }); }
+  if (plan.newCompany) customer = await ensureCompany(plan.newCompany, { config, store, api, user, done, say });
+  const dealTag = await ensureDealTag(plan.name, { config, api, done, say });
 
   // Setup and approver.
   await store.saveDealSetup(dealTag.id, plan.name, { billingType: plan.billingType, customer: plan.billingType === 'Deal' || plan.billingType === 'Fund' ? customer : null }, [], user.email);
