@@ -2,27 +2,19 @@
 
 # Rekindle Roadmap
 
-November 15, 2026 · David Silver
+December 7, 2026 · David Silver
 
 What's planned for Rekindle, what we need from Campfire, and what still needs checking in a live workspace. See also the [Implementation Guide](IMPLEMENTATION.md).
 
+## Built
+
+### Import splits (December 2026)
+
+Admins can load deal setup and allocation splits from a CSV file on **Deals → Import**, with a template, a preview that flags every problem by row, and an all-or-nothing save to the audit log. See the [Implementation Guide](IMPLEMENTATION.md#step-4--set-up-deals-test-go-live).
+
+**Still to do:** read Excel (.xlsx) files directly; optionally create missing deals and billback customers from the file.
+
 ## Planned
-
-### Import splits
-
-Load allocation splits from a file instead of typing them on the Deals page, for onboarding a firm with many allocation deals or a new split schedule.
-
-**Why:** splits live in Rekindle's own database, not in Campfire, so Ember can't load them, and Claude has no way in other than typing them through a browser. An import gives both a door: Claude (or an Ember CSV export) turns the firm's schedule into the template, and an admin uploads it.
-
-**Scope:**
-
-- **Admins only**, on the Deals page or Settings.
-- **Upload** a CSV or Excel file with columns: Deal, Billback customer, %, Effective from, Effective to (blank = open-ended).
-- **Template download** with the right columns and an example row.
-- **Preview before saving**, flagging: deals not found; customers not found (with the same name matching as invoice links); periods whose open rows don't total 100%; overlapping periods; bad dates or percentages.
-- **Save on confirm:** each deal in the file has its splits replaced, and each change goes to the audit log.
-
-**Status:** not started; wait for the go-ahead.
 
 ### Multicurrency
 

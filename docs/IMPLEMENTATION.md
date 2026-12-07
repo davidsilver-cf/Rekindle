@@ -2,7 +2,7 @@
 
 # Rekindle Implementation Guide
 
-November 14, 2026 · David Silver · See also the [Roadmap](ROADMAP.md)
+December 7, 2026 · David Silver · See also the [Roadmap](ROADMAP.md)
 
 ## Overview
 
@@ -194,6 +194,8 @@ Run one real bill end to end with writing switched on before handing over; it ca
 
 **Allocation splits over time.** An Allocation deal's page shows **Splits over time**: each period's owners and shares, with the one in force today highlighted and any period not totalling 100% flagged. Each bill line uses the split in force on its **bill date** (the bill header's date), not the date it's stamped or invoiced, and lines already invoiced keep the split they were billed on. To change ownership, use **Change the split**: pick the date the new split starts and the new owners and shares (pre-filled with the current split). Rekindle ends the current owners the day before and starts the new ones on that date.
 
+**Import deals and splits from a CSV file.** To set up many deals at once, or load a firm's allocation schedule, admins press **Import** on **Deals**. **Download template** gives the columns, with example rows using the workspace's own names: **Deal**, **Billing type**, **Billback customer**, **%**, **$ amount**, **Effective from**, **Effective to** and **Approver**. Put one row per owner. A Deal or Fund deal takes one row with its billback customer (% blank or 100). An Allocation deal takes one row per owner and period, with a % or a $ amount and the dates it's in force (blank = from the start, or open-ended); Billing type can be left blank on its rows. An Expense deal takes one row with no customer. Approver is optional; blank leaves the deal's approver as it is. Upload the CSV, or copy the cells from Excel and paste them. Dates can be YYYY-MM-DD or M/D/YYYY. Deals and billback customers are matched by name, ignoring case and spacing, and deals must already exist as Deals tags (create them with **New deal** first). **Preview** shows each deal's setup now, what the file sets, and whether it's **New setup**, **Changed** or **No change**. It lists every problem by row: unknown deals or customers, bad billing types, dates or percentages, a Deal or Fund with more than one row, and periods that don't total 100% (which catches overlapping periods). These are the same checks as the Deals screen. Nothing is saved unless the whole file checks out. **Save** re-checks the file and saves it in one go: each deal in the file has its setup and owners replaced (a deal using a saved allocation switches to its own split), deals not in the file are left alone, and every change goes to the audit log. Excel files (.xlsx) aren't read directly yet: save as CSV first.
+
 **Test with one bill.** Enter a test bill with a few 13190 lines across a Deal, a Fund and an Allocation deal, then:
 
 - [ ] Billback Queue shows the lines, with no exceptions
@@ -225,7 +227,7 @@ The finance team's routine is: clear exceptions on the Billback Queue, get deals
 | --- | --- | --- |
 | Dashboard | The firm at a glance: **Unbilled** (with line count and oldest age), **Unbilled over 90 days**, **Invoiced**, **Collected** and **Outstanding** (with the past-due part); unbilled by age (0–30, 31–60, 61–90, over 90 days since the bill date); where unbilled stands (needs setup, waiting for approval, approved, awaiting reclass); invoiced vs collected by deal; tables **By deal** and **By billback customer**. Pick a deal (dropdown, or click it) for its unbilled lines, oldest first, and its invoices with status and amount collected | Spot old unbilled amounts and past-due invoices; filter any table and **Export CSV**; open an invoice in Campfire from a deal's page |
 | Billback Queue | Every Pending line on 13190: deal, billing type, who it bills, status | Fix exceptions; select lines and **Stamp** any the webhook missed; **Review for approval** |
-| Deals | Every Deals tag and its setup; a red count of deals needing setup | Set up new deals; pick each Allocation deal's own split ($ or %) or saved allocation; set approvers; **Rename or delete** a deal (admins) |
+| Deals | Every Deals tag and its setup; a red count of deals needing setup | Set up new deals; pick each Allocation deal's own split ($ or %) or saved allocation; set approvers; **Rename or delete** a deal; **Import** deal setup and splits from a CSV file (admins) |
 | Allocations | Saved allocations: owners with $ and %, splits over time, the deals using each | Create one, change its split from a date, edit, or delete one that no deal uses and that has never split an invoiced or reclassed line (admins) |
 | Approvals | The run grouped by deal, with each deal's total and status | Approvers **Approve** or **Send back** with a note; click a line count to see the lines |
 | Invoices | What each billback customer owes, and its approval status: **Approved · ready**, **Approved lines ready** (some deals still pending; the amount waiting is shown and each deal links to Approvals) or **Waiting for approval** (nothing approved yet, can't be invoiced). Click a customer for the **preview**: every line, with lines from unapproved deals marked **Pending approval**; **Total due** counts only approved lines, and **Amount pending approval** shows the rest | Filter by **Billing group** to invoice one group's deals at a time; download a draft PDF; tick customers, set the **Invoice date** (today by default; can be backdated) and **Create selected**; Invoice history, Retry, Re-apply tags |
@@ -261,6 +263,9 @@ Inside Campfire's own records:
 | **Rename** fails: "Campfire didn't rename the Deals tag" | The app can't edit tags (Tags permission, Step 3b), or writing is off (REKINDLE_WRITE) |
 | Owners total N%, not 100% | Correct the deal's owners or dates so they total 100% |
 | Not linked to a Campfire customer (Invoices) | Link the Billback Customer tag to its customer in Campfire |
+| **Import**: "no deal called …" | The deal has no Deals tag in Campfire yet. Create it with **New deal** (or in Campfire), then upload the file again |
+| **Import**: "no billback customer called …" | The name doesn't match a Billback Customer tag (case and spacing are ignored). Fix the spelling, or create the customer with **New deal → New company** |
+| **Import**: "That looks like an Excel file" | In Excel, use **File › Save As › CSV**, or copy the cells and paste them on the Import page |
 
 ## Troubleshooting
 
@@ -337,5 +342,6 @@ Most problems show as a red banner in Rekindle or a line in Render's **Logs**; m
 | `/campfire/manage` | The app's Manage URL |
 | `/campfire/panel/bill/<id>`, `/campfire/panel/invoice/<id>` | Panels inside Campfire |
 | `/webhooks/campfire` | Bill webhook |
+| `/deals/import`, `/deals/import/template.csv` | Import deal setup and splits from a CSV file, and its template (admins) |
 
 **Test workspace IDs** (David Silver - Rekindle, entity 57560), as a worked example for `config/rekindle.json`: tag groups Deals 46588, Recharge Category 46589, Billback Status 46610, Billback Customer 46612, Class 47704; Billback Status Pending 1027943, Allocated Pending Invoice 1027946, Billed 1027947; account 13190 = 1484989; Reimbursable Item product 699767. A new customer's IDs will differ.
