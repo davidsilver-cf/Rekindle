@@ -437,7 +437,7 @@ export function dealsPage(ctx, selected, flash = null, draft = null) {
   return layout({
     active: 'deals', title: 'Deals', ctx, scripts: ['/static/deals.js'],
     body: `${flashHtml}<div class="head"><div><h1 class="title">Deals</h1><p class="sub">Every Deals tag in ${ctx.demo ? 'the demo data' : 'Campfire'}. Its billing type decides who gets invoiced.</p></div>
-<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">${ctx.admin ? '<a class="btn primary" href="/deals/new">New deal</a>' : ''}${needs.length ? pill(`${needs.length} need${needs.length === 1 ? 's' : ''} setup`, 'background:var(--bad-tint);color:var(--bad);font-size:13px;padding:6px 12px') : pill('All deals set up', 'background:var(--good-tint);color:var(--good);font-size:13px;padding:6px 12px')}</div></div>
+<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">${ctx.admin ? '<a class="btn" href="/deals/import">Import</a><a class="btn primary" href="/deals/new">New deal</a>' : ''}${needs.length ? pill(`${needs.length} need${needs.length === 1 ? 's' : ''} setup`, 'background:var(--bad-tint);color:var(--bad);font-size:13px;padding:6px 12px') : pill('All deals set up', 'background:var(--good-tint);color:var(--good);font-size:13px;padding:6px 12px')}</div></div>
 <div class="split"><div class="card side" style="overflow:hidden"><div class="cardhead"><span class="small muted"><b>${deals.length} deals</b></span></div>${list}</div>
 <div class="wide" style="display:flex;flex-direction:column;gap:16px">
 <div class="card pad" style="flex-direction:row;flex-wrap:wrap;gap:32px">
@@ -1122,4 +1122,55 @@ function billingGroupControl(ctx, deal) {
   return `<form method="post" action="/deals/billing-group" class="inline billing-group" style="gap:6px"><input type="hidden" name="deal" value="${esc(deal.dealsTagId)}">
 <select name="group" aria-label="Billing group" style="min-height:32px;padding:0 8px;border:1px solid var(--field-line);border-radius:8px;font:inherit;font-size:13px;background:var(--surface);color:var(--ink)"><option value="">None</option>${groups.map((g) => `<option value="${esc(g.id)}"${cur && Number(cur.id) === Number(g.id) ? ' selected' : ''}>${esc(g.name)}</option>`).join('')}</select>
 <button class="btn sm" type="submit">Save</button></form>`;
+}
+
+// ---- Import deal setup and allocation splits from a CSV file
+const CHANGE_STYLE = {
+  'New setup': 'background:var(--good-tint);color:var(--good)',
+  Changed: 'background:var(--warn-tint);color:var(--warn)',
+  'No change': 'background:var(--hover);color:var(--nav-ink)',
+};
+function importNewSetup(d) {
+  const s = d.setup;
+  if (s.billingType === 'Deal' || s.billingType === 'Fund') return `${typePill(s.billingType)} bills <b>${esc(s.customer?.name)}</b>`;
+  if (s.billingType === 'Expense') return `${typePill('Expense')} not billed back`;
+  const rows = d.owners.map((o) => `<div>${esc(o.customer?.name)} · <b>${esc(fmtPct(o.percent))}%</b>${o.amount !== null && o.amount !== undefined ? ` (${esc(fmtAmount(o.amount))})` : ''} · <span class="muted">${esc(o.start || 'From the start')} → ${esc(o.end || 'open-ended')}</span></div>`).join('');
+  return `${typePill('Allocation')}<div class="small" style="margin-top:4px">${rows}</div>`;
+}
+
+// step: 'upload' (choose a file) or 'preview' (what will change, or what's wrong).
+export function importPage(ctx, { result = null, text = '', filename = '', error = null } = {}) {
+  const field = 'padding:8px 10px;border:1px solid var(--field-line);border-radius:8px;font:inherit;background:var(--surface);color:var(--ink)';
+  const crumbs = '<span class="small muted"><a href="/deals">Deals</a> › Import</span>';
+  const upload = `<form class="card pad" method="post" action="/deals/import/preview" enctype="multipart/form-data" style="gap:14px;max-width:760px">
+<h2>1. Fill in the template</h2>
+<p class="sub" style="margin:0">One row per owner. <b>Deal</b> and <b>Fund</b> deals take one row with their billback customer; <b>Allocation</b> deals take a row per owner and period, with a % (or $ amount) and the dates it's in force (blank = from the start / open-ended); <b>Expense</b> deals take one row with no customer. <b>Approver</b> is optional.</p>
+<div><a class="btn" href="/deals/import/template.csv" download>Download template (CSV)</a></div>
+<h2 style="margin-top:6px">2. Upload it</h2>
+<label class="filter" style="flex:none;width:100%"><span>CSV file</span><input type="file" name="file" accept=".csv,text/csv,text/plain" style="${field}"></label>
+<details><summary class="small" style="cursor:pointer;color:var(--accent-dark)">Or paste the rows instead</summary>
+<textarea name="csv" rows="8" style="${field};width:100%;margin-top:8px;font-family:ui-monospace,monospace;font-size:12px" placeholder="Deal,Billing type,Billback customer,%,$ amount,Effective from,Effective to,Approver">${esc(text)}</textarea></details>
+<p class="small muted" style="margin:0">Using Excel? Save as <b>CSV</b> first, or copy the cells and paste them above. Deals and billback customers are matched by name (case and spacing ignored); deals must already exist as Deals tags.</p>
+<div style="display:flex;gap:8px"><button class="btn primary" type="submit">Preview</button><a class="btn" href="/deals">Cancel</a></div></form>`;
+
+  let body = '';
+  if (!result) {
+    body = `${error ? `<div class="banner bad">${esc(error)}</div>` : ''}${upload}`;
+  } else {
+    const { errors, deals } = result;
+    const changing = deals.filter((d) => d.change !== 'No change');
+    const rows = deals.map((d) => `<tr><td><b>${esc(d.deal.dealsTag)}</b><div class="small muted">Row${d.rows.length === 1 ? '' : 's'} ${esc(d.rows.join(', '))}</div></td><td class="small">${esc(d.before)}</td><td style="white-space:normal">${importNewSetup(d)}</td><td class="small">${d.approver ? esc(d.approver) : '<span class="muted">unchanged</span>'}</td><td>${pill(d.change, CHANGE_STYLE[d.change])}</td></tr>`).join('');
+    const table = deals.length ? `<div class="card"><div class="cardhead"><h2>${errors.length ? 'Rows that check out' : 'What will be saved'}</h2><span class="small muted">${deals.length} deal${deals.length === 1 ? '' : 's'} · ${changing.length} with changes</span></div>
+<div class="scroll"><table><thead><tr><th>Deal</th><th>Now</th><th>From the file</th><th>Approver</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
+<p class="sub" style="padding:0 16px 14px">Each deal in the file has its setup and owners replaced by the file's. A deal using a saved allocation switches to its own split. Deals not in the file are left alone. Every change goes to the audit log.</p></div>` : '';
+    const problems = errors.length ? `<div class="banner bad"><b>${errors.length} problem${errors.length === 1 ? '' : 's'} to fix. Nothing has been saved.</b> Fix the file and upload it again.<ul style="margin:8px 0 0;padding-left:20px">${errors.slice(0, 200).map((e) => `<li>${esc(e)}</li>`).join('')}${errors.length > 200 ? `<li>…and ${errors.length - 200} more</li>` : ''}</ul></div>` : '';
+    const confirm = !errors.length && changing.length
+      ? `<form method="post" action="/deals/import/save" class="inline" style="gap:8px"><textarea name="csv" hidden>${esc(text)}</textarea><input type="hidden" name="confirm" value="yes"><button class="btn primary" type="submit">Save ${changing.length} deal${changing.length === 1 ? '' : 's'}</button><a class="btn" href="/deals/import">Start over</a></form>`
+      : !errors.length ? '<div class="banner good">Everything in the file already matches. Nothing to save.</div><div><a class="btn" href="/deals/import">Start over</a></div>' : '';
+    body = `${error ? `<div class="banner bad">${esc(error)}</div>` : ''}${problems}${table}${confirm}${errors.length ? upload : ''}`;
+  }
+  return layout({
+    active: 'deals', title: 'Import deals', ctx,
+    body: `<div>${crumbs}<h1 class="title" style="margin-top:6px">Import deals &amp; splits</h1><p class="sub">Set up many deals at once, or load a firm's allocation schedule, from a CSV file.${filename ? ` File: <b>${esc(filename)}</b>.` : ''}</p></div>${body}`,
+  });
 }

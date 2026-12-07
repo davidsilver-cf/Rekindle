@@ -252,3 +252,49 @@ test('dashboard: overview, per-deal drill-down and CSV', async () => {
   assert.match(body, /INV-0000009,2026-10-01,2026-10-31,Fund II Main,Fund II,Partly paid,1000.00,400.00,600.00/);
   assert.equal((await get('/dashboard')).status, 303);
 });
+
+test('import deals from CSV: admins only, preview flags problems, save applies the file', async () => {
+  const admin = as('david@campfire.ai');
+  assert.equal((await get('/deals/import', as('someone@campfire.ai'))).status, 403);
+  const page = await (await get('/deals/import', admin)).text();
+  assert.match(page, /Import deals &amp; splits/);
+  assert.match(await (await get('/deals', admin)).text(), /href="\/deals\/import"/);
+  const tpl = await get('/deals/import/template.csv', admin);
+  assert.equal(tpl.status, 200);
+  assert.match(tpl.headers.get('content-type'), /text\/csv/);
+  assert.match(await tpl.text(), /^Deal,Billing type,Billback customer,%/);
+
+  const upload = (csv, path = '/deals/import/preview', name = 'deals.csv') => {
+    const fd = new FormData();
+    fd.append('file', new Blob([csv], { type: 'text/csv' }), name);
+    return fetch(base + path, { method: 'POST', redirect: 'manual', headers: { cookie: admin }, body: fd });
+  };
+  // Problems: nothing saved, every row named.
+  const bad = await upload('Deal,Billing type,Billback customer,%\nProject Atlas,Fund,Nobody,\nNope,Deal,Fund I,\n');
+  assert.equal(bad.status, 400);
+  const badHtml = await bad.text();
+  assert.match(badHtml, /2 problems to fix/);
+  assert.match(badHtml, /no billback customer called &quot;Nobody&quot;/);
+  assert.doesNotMatch(badHtml, /action="\/deals\/import\/save"/);
+  // An Excel file is turned away with how to fix it.
+  assert.match(await (await upload('PK\u0003\u0004junk', '/deals/import/preview', 'deals.xlsx')).text(), /Save As › CSV/);
+
+  // A good file: preview, then save.
+  const csv = 'Deal,Billing type,Billback customer,%,Effective from,Approver\nProject Atlas,Allocation,Fund II Main,70,,ann@campfire.ai\nProject Atlas,Allocation,Fund II Co-Invest,30,,ann@campfire.ai\n';
+  const ok = await upload(csv);
+  assert.equal(ok.status, 200);
+  const okHtml = await ok.text();
+  // (An earlier test set Project Atlas up as a Fund deal.)
+  assert.match(okHtml, /<td class="small">Fund · bills Fund I<\/td>/);
+  assert.match(okHtml, />Changed</);
+  assert.match(okHtml, /Save 1 deal/);
+  const saved = await post('/deals/import/save', { csv, confirm: 'yes' }, admin);
+  assert.equal(saved.status, 303);
+  assert.match(saved.headers.get('location'), /\/deals\?imported=1/);
+  const deals = await (await get('/deals?deal=Project%20Atlas&imported=1', admin)).text();
+  assert.match(deals, /Imported setup for 1 deal\./);
+  assert.match(deals, /Allocation · 2 owners/);
+  assert.match(deals, /Fund II Co-Invest<\/td>.*<b>30%<\/b>/s);
+  // Importing the same file again changes nothing.
+  assert.match(await (await upload(csv)).text(), /already matches/);
+});

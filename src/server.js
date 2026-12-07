@@ -25,7 +25,8 @@ import { formatPlan } from './report.js';
 import { verifySignature } from './webhook.js';
 import { loadConfig, writeEnabled, demoMode } from './config.js';
 import { validateSetup, validateOwners } from './setup.js';
-import { queuePage, dealsPage, approvalsPage, invoicesPage, confirmInvoicesPage, loginPage, readFilters, settingsPage, panelPage, linkPage, reclassPage, confirmReclassPage, newDealPage, allocationsPage, deleteDealPage } from './ui.js';
+import { queuePage, dealsPage, approvalsPage, invoicesPage, confirmInvoicesPage, loginPage, readFilters, settingsPage, panelPage, linkPage, reclassPage, confirmReclassPage, newDealPage, allocationsPage, deleteDealPage, importPage } from './ui.js';
+import { planImport, templateCsv, readUpload, looksLikeExcel } from './import.js';
 import { SESSION_COOKIE, makeSession, readSession, sessionCookie, cookieValue, isAdmin, allowedToSignIn, allowedWorkspace, linkedEmail, LINK_COOKIE, makeLinkToken, readLinkToken, isUnlinkedCampfireUser, setSettingsAdmins, envAdmins } from './session.js';
 import { googleConfigured, startLogin, finishLogin } from './google.js';
 import { oauthConfigured, startAuth, finishAuth, verifyContext, revoke, discovery } from './campfire-oauth.js';
@@ -154,6 +155,9 @@ const modeOf = (v) => (v === 'light' || v === 'dark' ? v : null);
 const redirect = (res, to, headers = {}) => { res.writeHead(303, { Location: to, ...headers }); res.end(); };
 
 function readBody(req) {
+  return readRawBody(req).then((b) => b.toString('utf8'));
+}
+function readRawBody(req) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
@@ -162,7 +166,7 @@ function readBody(req) {
       if (size > 5 * 1024 * 1024) { reject(new Error('body too large')); req.destroy(); }
       else chunks.push(c);
     });
-    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    req.on('end', () => resolve(Buffer.concat(chunks)));
     req.on('error', reject);
   });
 }
@@ -263,7 +267,8 @@ const SCREENS = {
     ? { ok: true, text: url.searchParams.has('owners') ? 'Deal created in Campfire. Add its owners and shares below, then Save setup.' : 'Deal created in Campfire and set up. AP can code bills to it now.' }
     : url.searchParams.has('saved') ? { ok: true, text: 'Deal setup saved. The queue and approvals use it right away.' }
       : url.searchParams.has('renamed') ? { ok: true, text: 'Deal renamed, here and on its Deals tag in Campfire.' }
-        : url.searchParams.has('deleted') ? { ok: true, text: `Deal "${url.searchParams.get('deleted')}" deleted: its Deals tag is retired in Campfire and its setup removed here.` } : null),
+        : url.searchParams.has('deleted') ? { ok: true, text: `Deal "${url.searchParams.get('deleted')}" deleted: its Deals tag is retired in Campfire and its setup removed here.` }
+          : url.searchParams.has('imported') ? { ok: true, text: `Imported setup for ${Number(url.searchParams.get('imported')) || 0} deal${url.searchParams.get('imported') === '1' ? '' : 's'}. The queue and approvals use it right away.` } : null),
   '/allocations': (ctx, url) => {
     const s = url.searchParams;
     const text = s.has('created') ? 'Allocation created. Pick it in each Allocation deal\'s Setup.' : s.has('saved') ? 'Allocation saved. Every deal using it follows from now on.' : s.has('deleted') ? 'Allocation deleted.' : null;
@@ -1053,6 +1058,42 @@ async function handle(req, res) {
       console.log(JSON.stringify({ event: 'deal_create_failed', deal: plan.name, error: err.message }));
       return html(res, newDealPage(ctx, { canCreate, form, errors: [`Campfire refused part of this: ${err.message}. Anything already created is kept and will be reused when you try again.`] }), 502);
     }
+  }
+
+  // ---- Import deal setup and allocation splits from a CSV file (admins).
+  //   GET  /deals/import               upload form
+  //   GET  /deals/import/template.csv  the columns, with example rows
+  //   POST /deals/import/preview       what would change, or every problem
+  //   POST /deals/import/save          re-checks the same file, then saves it
+  if (url.pathname === '/deals/import' || url.pathname.startsWith('/deals/import/')) {
+    if (!user) return redirect(res, '/login');
+    if (!isAdmin(user)) return send(res, 403, 'Only admins can import deals.');
+    const ctx = { ...(await screenContext(user)), embed, theme: res.rekindleTheme, path: '/deals/import' };
+    if (req.method === 'GET' && url.pathname === '/deals/import') return html(res, importPage(ctx));
+    if (req.method === 'GET' && url.pathname === '/deals/import/template.csv') {
+      return send(res, 200, templateCsv(ctx.config), 'text/csv; charset=utf-8', { 'Content-Disposition': 'attachment; filename="rekindle-deals-import.csv"', 'Cache-Control': 'no-store' });
+    }
+    if (req.method !== 'POST' || !['/deals/import/preview', '/deals/import/save'].includes(url.pathname)) return send(res, 405, 'Method not allowed');
+    let upload;
+    try { upload = readUpload(req.headers['content-type'], await readRawBody(req)); }
+    catch { return html(res, importPage(ctx, { error: 'That file is too large (5 MB at most).' }), 413); }
+    const { text, filename } = upload;
+    if (looksLikeExcel(text, filename)) return html(res, importPage(ctx, { error: 'That looks like an Excel file. In Excel, use File › Save As › CSV, then upload the CSV (or copy the cells and paste them).' }), 400);
+    if (!text.trim()) return html(res, importPage(ctx, { error: 'Choose a CSV file, or paste the rows.' }), 400);
+    const result = planImport(text, ctx.config);
+    const changing = result.deals.filter((d) => d.change !== 'No change');
+    if (url.pathname === '/deals/import/preview' || upload.fields.get('confirm') !== 'yes' || result.errors.length || !changing.length) {
+      return html(res, importPage(ctx, { result, text, filename }), result.errors.length ? 400 : 200);
+    }
+    const items = changing.map((d) => ({ dealsTagId: d.deal.dealsTagId, name: d.deal.dealsTag, setup: d.setup, owners: d.owners, approver: d.approver }));
+    try {
+      await (await getStore()).importSetups(items, user.email, { deals: items.map((i) => i.name), rows: changing.reduce((t, d) => t + d.rows.length, 0) });
+    } catch (err) {
+      console.log(JSON.stringify({ event: 'import_failed', error: err.message }));
+      return html(res, importPage(ctx, { result, text, filename, error: `Nothing was saved: ${err.message}` }), 500);
+    }
+    console.log(JSON.stringify({ event: 'deals_imported', by: user.email, deals: items.length }));
+    return redirect(res, `/deals?imported=${items.length}`);
   }
 
   // ---- Rename or delete a deal (its Deals tag in Campfire, and its setup here)

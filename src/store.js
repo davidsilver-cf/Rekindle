@@ -182,6 +182,14 @@ export function memoryStore() {
       for (const o of ownerRows) owners.push({ dealsTagId, ...o });
       log.push({ at: new Date(), actor_email: actor, action: 'set_deal_setup', detail: { dealsTagId, name, ...setup, owners: ownerRows } });
     },
+    // A CSV import: every deal's setup, owners and approver, then one summary entry.
+    async importSetups(items, actor, summary = {}) {
+      for (const it of items) {
+        await this.saveDealSetup(it.dealsTagId, it.name, it.setup, it.owners, actor);
+        if (it.approver) await this.setApprover(it.dealsTagId, it.approver, actor);
+      }
+      log.push({ at: new Date(), actor_email: actor, action: 'import_setups', detail: summary });
+    },
     async getSavedAllocations() { return savedAllocs.map((a) => ({ id: a.id, name: a.name, usedAt: a.usedAt || null, owners: a.owners.map((o) => ({ ...o })) })); },
     async markAllocationsUsed(ids) { for (const a of savedAllocs) if (ids.map(Number).includes(a.id) && !a.usedAt) a.usedAt = new Date().toISOString(); },
     async dealHistory(name) {
@@ -366,6 +374,33 @@ export async function postgresStore(connectionString) {
         await client.query('COMMIT');
       } catch (err) {
         await client.query('ROLLBACK');
+        throw err;
+      } finally {
+        client.release();
+      }
+    },
+    // A CSV import, all or nothing: every deal's setup, owners and approver
+    // in one transaction, each change audited, then one summary entry.
+    async importSetups(items, actor, summary = {}) {
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        for (const it of items) {
+          await client.query(SQL.setSetup, [it.dealsTagId, it.name, it.setup.billingType, it.setup.customer ? JSON.stringify(it.setup.customer) : null, actor, it.setup.allocationId || null]);
+          await client.query(SQL.deleteOwners, [it.dealsTagId]);
+          for (const o of it.owners) {
+            await client.query(SQL.insertOwner, [it.dealsTagId, JSON.stringify(o.customer), o.percent, o.start, o.end, actor, o.amount ?? null]);
+          }
+          await client.query(SQL.audit, [actor, 'set_deal_setup', JSON.stringify({ dealsTagId: it.dealsTagId, name: it.name, ...it.setup, owners: it.owners, via: 'import' })]);
+          if (it.approver) {
+            await client.query(SQL.setApprover, [it.dealsTagId, it.approver, actor]);
+            await client.query(SQL.audit, [actor, 'set_approver', JSON.stringify({ dealsTagId: it.dealsTagId, email: it.approver, via: 'import' })]);
+          }
+        }
+        await client.query(SQL.audit, [actor, 'import_setups', JSON.stringify(summary)]);
+        await client.query('COMMIT');
+      } catch (err) {
+        await client.query('ROLLBACK').catch(() => {});
         throw err;
       } finally {
         client.release();
