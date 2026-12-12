@@ -18,6 +18,7 @@ import { fmtPct } from './format.js';
 // A clear refusal from Campfire at step 2 releases the lines (failed); an
 // unknown outcome is held for a person to check (unknown), never retried blind.
 import { buildStatusUpdate } from './writer.js';
+import { isTimeId, markTimeLines } from './time.js';
 import { todayET } from './invoicing.js';
 export const todayISO = todayET;
 
@@ -156,6 +157,7 @@ export async function advanceReclass(runId, { store, api, config, log = () => {}
         byBill.get(i.bill_id).set(i.line_id, status);
       }
       for (const [billId, statusByLine] of byBill) {
+        if (isTimeId(billId)) { await markTimeLines(statusByLine, { store, config }); continue; }
         const bill = await api.getBill(billId);
         const update = buildStatusUpdate(bill, statusByLine, statusIds);
         if (update) await api.updateBill(update);

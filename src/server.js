@@ -25,8 +25,10 @@ import { formatPlan } from './report.js';
 import { verifySignature } from './webhook.js';
 import { loadConfig, writeEnabled, demoMode } from './config.js';
 import { validateSetup, validateOwners } from './setup.js';
-import { queuePage, dealsPage, approvalsPage, invoicesPage, confirmInvoicesPage, loginPage, readFilters, settingsPage, panelPage, linkPage, reclassPage, confirmReclassPage, newDealPage, allocationsPage, deleteDealPage, importPage } from './ui.js';
+import { queuePage, dealsPage, approvalsPage, invoicesPage, confirmInvoicesPage, loginPage, readFilters, settingsPage, panelPage, linkPage, reclassPage, confirmReclassPage, newDealPage, allocationsPage, deleteDealPage, importPage, timePage, timeImportPage, confirmTimePostPage } from './ui.js';
 import { planImport, templateCsv, readUpload, looksLikeExcel, resolveCreated } from './import.js';
+import { planTimeImport, timeTemplateCsv, importTagGroups, timeBills, timeSettings, settingsProblems, startTimePost, prepareTimePost } from './time.js';
+import { listEmployees, listTagGroups } from './campfire.js';
 import { SESSION_COOKIE, makeSession, readSession, sessionCookie, cookieValue, isAdmin, allowedToSignIn, allowedWorkspace, linkedEmail, LINK_COOKIE, makeLinkToken, readLinkToken, isUnlinkedCampfireUser, setSettingsAdmins, envAdmins } from './session.js';
 import { googleConfigured, startLogin, finishLogin } from './google.js';
 import { oauthConfigured, startAuth, finishAuth, verifyContext, revoke, discovery } from './campfire-oauth.js';
@@ -55,10 +57,39 @@ const EMAIL_RE = /^[^\s@<>"']+@[^\s@<>"']+\.[^\s@<>"']+$/;
 
 
 async function loadBills(q) {
-  if (demoMode()) {
-    return JSON.parse(await readFile(new URL('../test/fixtures/ABC_261106.json', import.meta.url), 'utf8'));
+  const bills = demoMode()
+    ? JSON.parse(await readFile(new URL('../test/fixtures/ABC_261106.json', import.meta.url), 'utf8'))
+    : await listBills({ q });
+  // Posted time entries are billed back like bill lines (see time.js).
+  if (!q) {
+    const store = await getStore();
+    const posted = store.postedTimeEntries ? await store.postedTimeEntries() : [];
+    if (posted.length) bills.push(...timeBills(posted, await loadConfig()));
   }
-  return listBills({ q });
+  return bills;
+}
+
+// Tag groups and their tags, for the time import's tag columns. Never blocks
+// an import: if Campfire won't list them, the columns just aren't offered.
+let tagGroupCache = null;
+async function loadTimeTagGroups(config, { fresh = false } = {}) {
+  if (demoMode()) return [];
+  if (!fresh && tagGroupCache && tagGroupCache.at > Date.now() - 300_000) return tagGroupCache.rows;
+  try {
+    const groups = importTagGroups(await listTagGroups(), config);
+    const rows = await Promise.all(groups.map(async (g) => ({ ...g, tags: (await listTags(g.id)).map((t) => ({ id: Number(t.id), name: t.name })) })));
+    tagGroupCache = { at: Date.now(), rows };
+    return rows;
+  } catch (err) {
+    console.log(JSON.stringify({ event: 'tag_groups_failed', error: err.message }));
+    return tagGroupCache?.rows || [];
+  }
+}
+
+// Employees (Campfire vendors) with their Hourly Cost Rate, for time.
+async function loadEmployees(config, { fresh = false } = {}) {
+  if (demoMode()) return config.time?.demoEmployees || [];
+  return listEmployees({ rateField: timeSettings(config).rateField, fresh });
 }
 
 function safeEqual(want, got) {
@@ -204,13 +235,14 @@ async function screenContext(user) {
   const store = await getStore();
   const [config, bills, invoiced, reclassed] = await Promise.all([loadConfig(), loadBills(), store.invoicedShares(), store.reclassedLines()]);
   const plan = planBills(bills, config, { invoiced, reclassed });
-  const [approvers, decisions, runs, reclassAccounts, reclassRuns] = await Promise.all([store.getApprovers(), store.latestDecisions(), store.listRuns(30), store.getReclassAccounts(), store.listReclass(30)]);
+  const [approvers, decisions, runs, reclassAccounts, reclassRuns, timeReady] = await Promise.all([store.getApprovers(), store.latestDecisions(), store.listRuns(30), store.getReclassAccounts(), store.listReclass(30), store.listTimeEntries ? store.listTimeEntries({ status: 'imported' }).then((x) => x.filter((e) => !e.time_run_id).length) : 0]);
   const groups = withStatus(dealGroups(plan, config), approvers, decisions).map((g) => ({ ...g, canDecide: canDecide(user, g) }));
   const readiness = new Map(plan.customers.map((c) => [c.customer.name, customerReady(c, plan, groups)]));
   return {
     config,
     plan,
     reclass: { waiting: waitingLines(plan, reclassed), accounts: reclassAccounts, runs: reclassRuns },
+    timeReady,
     groups,
     approvers,
     readiness,
@@ -923,6 +955,128 @@ async function handle(req, res) {
     await store.audit(user.email, 'invoice_resolve', { ref: run.ref, outcome: 'found', campfireInvoiceId: id });
     const after = await advanceRun(run.id, { store, api: campfireApi, config, log: console.log });
     return redirect(res, `/invoices?retried=${after.status}`);
+  }
+
+  // ---- Time: billing back time at cost (time.js)
+  //   GET  /time                        time entries, post them, history
+  //   GET  /time/import                 upload form
+  //   GET  /time/import/template.csv    the columns, with example rows
+  //   POST /time/import/preview         what would be imported, or every problem
+  //   POST /time/import/save            re-checks the same file, then saves it
+  //   POST /time/post                   confirm page, then (confirm=yes) post the JE
+  //   POST /time/delete                 remove entries not yet posted
+  //   POST /time/resolve                a post Rekindle couldn't confirm
+  //   POST /api/time                    JSON entries from any other source
+  if (url.pathname === '/api/time') {
+    if (req.method !== 'POST') return send(res, 405, { error: 'POST JSON: { "entries": [ { "entry_date", "employee_email", "employee_name", "hours", "deal", "description", "external_id" } ], "source": "..." }' }, 'application/json');
+    if (!machineOk(url, req)) return send(res, 401, { error: 'Send the access token as Authorization: Bearer <REKINDLE_ADMIN_TOKEN>.' }, 'application/json');
+    let body;
+    try { body = JSON.parse(await readBody(req)); } catch { return send(res, 400, { error: 'The body must be JSON.' }, 'application/json'); }
+    const list = Array.isArray(body) ? body : body?.entries;
+    const source = String((Array.isArray(body) ? null : body?.source) || 'api').replace(/[^\w.-]/g, '').slice(0, 40) || 'api';
+    const config = await loadConfig();
+    const store = await getStore();
+    let employees;
+    try { employees = await loadEmployees(config); } catch (err) { return send(res, 502, { error: `Couldn't read employees (vendors) from Campfire: ${err.message}` }, 'application/json'); }
+    const result = planTimeImport(Array.isArray(list) ? list : [], { config, employees, existingKeys: await store.timeKeys(), source, tagGroups: await loadTimeTagGroups(config) });
+    if (result.errors.length) return send(res, 400, { saved: 0, errors: result.errors, warnings: result.warnings }, 'application/json');
+    const actor = currentUser(req)?.email || `api:${source}`;
+    const added = result.entries.length ? await store.addTimeEntries(result.entries, actor, { via: 'api', source, rows: result.entries.length }) : 0;
+    console.log(JSON.stringify({ event: 'time_imported', via: 'api', source, added, duplicates: result.duplicates }));
+    return send(res, 200, { saved: added, skippedAlreadyImported: result.duplicates, warnings: result.warnings, costCents: result.entries.reduce((t, e) => t + e.costCents, 0) }, 'application/json');
+  }
+
+  if (url.pathname === '/time' || url.pathname.startsWith('/time/')) {
+    if (!user) return redirect(res, '/login');
+    if (!isAdmin(user)) return send(res, 403, 'Only admins can see and post time (it shows cost rates).');
+    const store = await getStore();
+    const ctx = { ...(await screenContext(user)), embed, theme: res.rekindleTheme, path: url.pathname + url.search, linkUrl: linkUrlFor(user, req) };
+    const timeScreen = async (flash = null, status = 200) => {
+      const [entries, runs] = await Promise.all([store.listTimeEntries({ status: url.searchParams.get('show') === 'all' ? null : ['imported', 'posted'] }), store.listTimeRuns(30)]);
+      return html(res, timePage(ctx, { entries, runs, problems: settingsProblems(ctx.config), show: url.searchParams.get('show') === 'all' ? 'all' : 'open', flash }), status);
+    };
+    if (req.method === 'GET' && url.pathname === '/time') {
+      const s = url.searchParams;
+      let flash = null;
+      if (s.has('imported')) flash = { ok: true, text: `Imported ${n(s, 'imported')} time entr${n(s, 'imported') === 1 ? 'y' : 'ies'}${n(s, 'skipped') ? `; ${n(s, 'skipped')} already imported were skipped` : ''}. Select them and Post when you're ready.` };
+      else if (s.has('posted')) flash = { ok: s.get('posted') === 'complete', text: { complete: 'Time posted to Campfire. The entries are on the Billback Queue now, waiting for their deals\' approval.', failed: "Campfire refused the journal entry; nothing was posted. See the message under Time journal entries.", unknown: "Rekindle couldn't tell whether Campfire posted the journal entry. Check Campfire for its reference before posting again." }[s.get('posted')] || 'Done.' };
+      else if (s.has('deleted')) flash = { ok: true, text: `Deleted ${n(s, 'deleted')} time entr${n(s, 'deleted') === 1 ? 'y' : 'ies'}.` };
+      else if (s.has('nothing')) flash = { ok: false, text: 'Select at least one time entry that is ready to post.' };
+      else if (s.has('problems')) flash = { ok: false, text: s.get('problems') };
+      else if (s.has('taken')) flash = { ok: false, text: 'Some of those entries were posted by someone else meanwhile. Check the list and try again.' };
+      return timeScreen(flash);
+    }
+    if (req.method === 'GET' && url.pathname === '/time/import') return html(res, timeImportPage(ctx));
+    if (req.method === 'GET' && url.pathname === '/time/import/template.csv') {
+      const employees = await loadEmployees(ctx.config).catch(() => []);
+      return send(res, 200, timeTemplateCsv(ctx.config, employees.filter((e) => Number(e.rate) > 0), await loadTimeTagGroups(ctx.config, { fresh: true })), 'text/csv; charset=utf-8', { 'Content-Disposition': 'attachment; filename="rekindle-time-import.csv"', 'Cache-Control': 'no-store' });
+    }
+    if (req.method !== 'POST') return send(res, 405, 'Method not allowed');
+
+    if (url.pathname === '/time/import/preview' || url.pathname === '/time/import/save') {
+      let upload;
+      try { upload = readUpload(req.headers['content-type'], await readRawBody(req)); }
+      catch { return html(res, timeImportPage(ctx, { error: 'That file is too large (5 MB at most).' }), 413); }
+      const { text, filename } = upload;
+      if (looksLikeExcel(text, filename)) return html(res, timeImportPage(ctx, { error: 'That looks like an Excel file. In Excel, use File › Save As › CSV, then upload the CSV (or copy the cells and paste them).' }), 400);
+      if (!text.trim()) return html(res, timeImportPage(ctx, { error: 'Choose a CSV file, or paste the rows.' }), 400);
+      let employees;
+      try { employees = await loadEmployees(ctx.config, { fresh: true }); }
+      catch (err) { return html(res, timeImportPage(ctx, { text, error: `Couldn't read employees (vendors) from Campfire: ${err.message}. Check the app's Vendors and Payees permission.` }), 502); }
+      const result = planTimeImport(text, { config: ctx.config, employees, existingKeys: await store.timeKeys(), source: 'csv', tagGroups: await loadTimeTagGroups(ctx.config, { fresh: url.pathname.endsWith('/preview') }) });
+      if (url.pathname === '/time/import/preview' || upload.fields.get('confirm') !== 'yes' || result.errors.length || !result.entries.length) {
+        return html(res, timeImportPage(ctx, { result, text, filename }), result.errors.length ? 400 : 200);
+      }
+      const added = await store.addTimeEntries(result.entries, user.email, { via: 'csv', rows: result.entries.length, duplicates: result.duplicates });
+      console.log(JSON.stringify({ event: 'time_imported', via: 'csv', by: user.email, added, duplicates: result.duplicates }));
+      return redirect(res, `/time?imported=${added}&skipped=${result.duplicates + (result.entries.length - added)}`);
+    }
+
+    const form = new URLSearchParams(await readBody(req));
+    if (url.pathname === '/time/delete') {
+      const ids = form.getAll('entry').map(Number).filter((x) => x > 0);
+      if (!ids.length) return redirect(res, '/time?nothing=1');
+      return redirect(res, `/time?deleted=${await store.deleteTimeEntries(ids, user.email)}`);
+    }
+    if (url.pathname === '/time/post' || url.pathname === '/time/resolve') {
+      if (demoMode() || !writeEnabled()) return redirect(res, '/time');
+      if (store.kind !== 'postgres' && process.env.REKINDLE_ALLOW_MEMORY_STORE !== 'true') {
+        return send(res, 409, 'Connect the database (DATABASE_URL) before posting time, so Rekindle keeps a permanent record of what it has posted.');
+      }
+    }
+    if (url.pathname === '/time/post') {
+      const ids = form.getAll('entry').map(Number).filter((x) => x > 0);
+      const entries = ids.length ? (await store.getTimeEntries(ids)).filter((e) => e.status === 'imported' && !e.time_run_id) : [];
+      if (!entries.length) return redirect(res, '/time?nothing=1');
+      const date = form.get('date') || todayET();
+      if (form.get('confirm') !== 'yes') {
+        const preview = prepareTimePost({ entries, config: ctx.config, date, ref: 'preview' });
+        return html(res, confirmTimePostPage(ctx, { entries, date, problems: preview.problems }));
+      }
+      try {
+        const out = await startTimePost({ entries, config: ctx.config, store, api: campfireApi, user, date, log: console.log });
+        if (!out.ok) return redirect(res, `/time?problems=${encodeURIComponent(out.problems.join(' '))}`);
+        return redirect(res, `/time?posted=${out.run.status}`);
+      } catch (err) {
+        console.log(JSON.stringify({ event: 'time_post_error', error: err.message, taken: err instanceof ShareTakenError }));
+        return redirect(res, err instanceof ShareTakenError ? '/time?taken=1' : `/time?problems=${encodeURIComponent(err.message)}`);
+      }
+    }
+    if (url.pathname === '/time/resolve') {
+      const run = await store.getTimeRun(Number(form.get('run')));
+      if (!run || run.status !== 'unknown') return redirect(res, '/time');
+      if (form.get('outcome') === 'not_created') {
+        await store.releaseTimePost(run.id, `Checked in Campfire by ${user.email}: not created. Entries released.`);
+        await store.audit(user.email, 'time_resolve', { ref: run.ref, outcome: 'not_created' });
+        return redirect(res, '/time');
+      }
+      const id = Number(form.get('campfire_id'));
+      if (!Number.isInteger(id) || id <= 0) return send(res, 400, 'Enter the Campfire journal entry ID you found.');
+      await store.finishTimePost(run.id, { campfire_je_id: id, je_number: String(id) });
+      await store.audit(user.email, 'time_resolve', { ref: run.ref, outcome: 'found', campfireJeId: id });
+      return redirect(res, '/time?posted=complete');
+    }
+    return send(res, 404, 'Not found');
   }
 
   // ---- Reclass: Expense lines moved off the unbilled account by journal entry.

@@ -4,6 +4,17 @@
 import { readFile } from 'node:fs/promises';
 
 export const SQL = {
+  timeKeys: 'SELECT entry_key FROM time_entries',
+  insertTime: `INSERT INTO time_entries (entry_key, source, external_id, entry_date, employee_email, employee_name, vendor_id, hours, rate_cents, cost_cents, deals_tag_id, deals_tag_name, department_id, description, imported_by, tags)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) ON CONFLICT (entry_key) DO NOTHING`,
+  timeSelect: `SELECT e.id, e.entry_key, e.source, e.external_id, to_char(e.entry_date, 'YYYY-MM-DD') AS entry_date, e.employee_email, e.employee_name, e.vendor_id, e.hours, e.rate_cents, e.cost_cents,
+  e.deals_tag_id, e.deals_tag_name, e.department_id, e.description, e.tags, e.status, e.time_run_id, e.imported_by, e.imported_at, r.campfire_je_id, r.je_number, r.entity_id, r.status AS run_status
+FROM time_entries e LEFT JOIN time_runs r ON r.id = e.time_run_id`,
+  insertTimeRun: `INSERT INTO time_runs (ref, entity_id, je_date, total_cents, status, payload, created_by) VALUES ($1, $2, $3, $4, 'creating', $5, $6) RETURNING id`,
+  reserveTime: `UPDATE time_entries SET time_run_id = $1, updated_at = now() WHERE id = ANY($2::bigint[]) AND status = 'imported' AND time_run_id IS NULL`,
+  timeRun: `SELECT id, ref, entity_id, to_char(je_date, 'YYYY-MM-DD') AS je_date, total_cents, status, campfire_je_id, je_number, error, payload, created_by, created_at, updated_at FROM time_runs WHERE id = $1`,
+  timeRuns: `SELECT r.id, r.ref, r.entity_id, to_char(r.je_date, 'YYYY-MM-DD') AS je_date, r.total_cents, r.status, r.campfire_je_id, r.je_number, r.error, r.created_by, r.created_at, r.updated_at,
+  jsonb_array_length(COALESCE(r.payload->'entries', '[]'::jsonb)) AS entry_count FROM time_runs r ORDER BY r.id DESC LIMIT $1`,
   approvers: 'SELECT deals_tag_id, approver_email FROM deal_settings WHERE approver_email IS NOT NULL',
   setApprover: `INSERT INTO deal_settings (deals_tag_id, approver_email, updated_by, updated_at)
 VALUES ($1, $2, $3, now())
@@ -115,6 +126,14 @@ export function memoryStore() {
   const reclassRuns = [];
   const reclassItems = [];
   let reclassSeq = 0;
+  const timeEntries = [];
+  const timeRuns = [];
+  let timeSeq = 0;
+  let timeRunSeq = 0;
+  const timeRow = (e) => {
+    const r = timeRuns.find((x) => x.id === e.time_run_id);
+    return { ...e, campfire_je_id: r?.campfire_je_id ?? null, je_number: r?.je_number ?? null, entity_id: r?.entity_id ?? null, run_status: r?.status ?? null };
+  };
   return {
     kind: 'memory',
     async init() {},
@@ -224,6 +243,52 @@ export function memoryStore() {
       log.push({ at: new Date(), actor_email: actor, action: 'delete_allocation', detail: { id: a.id, name: a.name } });
       return true;
     },
+    // ---- Time entries (billing back time)
+    async timeKeys() { return new Set(timeEntries.map((e) => e.entry_key)); },
+    async addTimeEntries(entries, actor, summary = {}) {
+      let added = 0;
+      for (const e of entries) {
+        if (timeEntries.some((x) => x.entry_key === e.key)) continue;
+        timeEntries.push({ id: ++timeSeq, entry_key: e.key, source: e.source, external_id: e.externalId, entry_date: e.date, employee_email: e.employeeEmail, employee_name: e.employeeName, vendor_id: e.vendorId, hours: Number(e.hours), rate_cents: e.rateCents, cost_cents: e.costCents, deals_tag_id: Number(e.dealsTagId), deals_tag_name: e.dealsTagName, department_id: e.departmentId ?? null, description: e.description || null, tags: e.tags || [], status: 'imported', time_run_id: null, imported_by: actor, imported_at: new Date().toISOString() });
+        added++;
+      }
+      log.push({ at: new Date(), actor_email: actor, action: 'time_import', detail: { ...summary, added } });
+      return added;
+    },
+    async listTimeEntries({ status = null, limit = 2000 } = {}) {
+      const want = status ? [].concat(status) : null;
+      return timeEntries.filter((e) => !want || want.includes(e.status)).slice().reverse().slice(0, limit).map(timeRow);
+    },
+    async postedTimeEntries() { return timeEntries.filter((e) => e.status === 'posted').map(timeRow); },
+    async getTimeEntries(ids) { const want = new Set(ids.map(Number)); return timeEntries.filter((e) => want.has(e.id)).map(timeRow); },
+    async deleteTimeEntries(ids, actor) {
+      const want = new Set(ids.map(Number));
+      const gone = timeEntries.filter((e) => want.has(e.id) && e.status === 'imported' && !e.time_run_id);
+      for (const e of gone) timeEntries.splice(timeEntries.indexOf(e), 1);
+      log.push({ at: new Date(), actor_email: actor, action: 'time_delete', detail: { entries: gone.map((e) => e.id) } });
+      return gone.length;
+    },
+    async reserveTimePost(run, ids) {
+      const want = ids.map(Number);
+      const free = timeEntries.filter((e) => want.includes(e.id) && e.status === 'imported' && !e.time_run_id);
+      if (free.length !== want.length) throw new ShareTakenError('Some of these time entries are already posted or being posted.');
+      const id = ++timeRunSeq;
+      timeRuns.push({ id, ...run, status: 'creating', campfire_je_id: null, je_number: null, error: null, created_at: new Date().toISOString(), updated_at: new Date().toISOString() });
+      for (const e of free) e.time_run_id = id;
+      return id;
+    },
+    async updateTimeRun(id, fields) { const r = timeRuns.find((x) => x.id === Number(id)); for (const k of ['status', 'campfire_je_id', 'je_number', 'error']) if (k in fields) r[k] = fields[k]; r.updated_at = new Date().toISOString(); },
+    async finishTimePost(id, { campfire_je_id, je_number }) {
+      await this.updateTimeRun(id, { status: 'complete', campfire_je_id, je_number, error: null });
+      for (const e of timeEntries) if (e.time_run_id === Number(id)) e.status = 'posted';
+    },
+    async releaseTimePost(id, error) {
+      await this.updateTimeRun(id, { status: 'failed', error });
+      for (const e of timeEntries) if (e.time_run_id === Number(id) && e.status === 'imported') e.time_run_id = null;
+    },
+    async getTimeRun(id) { const r = timeRuns.find((x) => x.id === Number(id)); return r ? { ...r } : null; },
+    async listTimeRuns(limit = 30) { return timeRuns.slice().reverse().slice(0, limit).map(({ payload, ...r }) => ({ ...r, entry_count: payload?.entries?.length || 0 })); },
+    async setTimeStatus(ids, status) { const want = new Set(ids.map(Number)); for (const e of timeEntries) if (want.has(e.id) && e.status !== 'imported') e.status = status; },
     async invoicedShares() { return new Set(items.map((i) => `${i.line_id}:${i.customer_tag_id}`)); },
     async reserveInvoice(run, runItems) {
       const taken = runItems.find((i) => items.some((x) => x.line_id === i.lineId && x.customer_tag_id === i.customerTagId));
@@ -264,6 +329,13 @@ export function memoryStore() {
     },
   };
 }
+
+// A time entry row from Postgres with its numbers as numbers.
+const timeRowOut = (r) => ({
+  ...r, id: Number(r.id), vendor_id: r.vendor_id ? Number(r.vendor_id) : null, hours: Number(r.hours), rate_cents: Number(r.rate_cents), cost_cents: Number(r.cost_cents),
+  deals_tag_id: Number(r.deals_tag_id), department_id: r.department_id ? Number(r.department_id) : null, time_run_id: r.time_run_id ? Number(r.time_run_id) : null,
+  campfire_je_id: r.campfire_je_id ? Number(r.campfire_je_id) : null, entity_id: r.entity_id ? Number(r.entity_id) : null,
+});
 
 export async function postgresStore(connectionString) {
   const { default: pg } = await import('pg');
@@ -321,6 +393,68 @@ export async function postgresStore(connectionString) {
     async reclassRunItems(id) { return (await q(SQL.reclassItems, [id])).rows.map((r) => ({ line_id: Number(r.line_id), bill_id: Number(r.bill_id), cents: Number(r.cents) })); },
     async reclassedLines() { return new Set((await q(SQL.reclassedLines)).rows.map((r) => Number(r.line_id))); },
     async reclassForLines(lineIds) { return (await q(SQL.reclassForLines, [lineIds])).rows.map((r) => ({ ...r, line_id: Number(r.line_id), run_id: Number(r.run_id), campfire_je_id: r.campfire_je_id ? Number(r.campfire_je_id) : null })); },
+    // ---- Time entries (billing back time)
+    async timeKeys() { return new Set((await q(SQL.timeKeys)).rows.map((r) => r.entry_key)); },
+    async addTimeEntries(entries, actor, summary = {}) {
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        let added = 0;
+        for (const e of entries) {
+          const r = await client.query(SQL.insertTime, [e.key, e.source, e.externalId, e.date, e.employeeEmail, e.employeeName, e.vendorId, e.hours, e.rateCents, e.costCents, e.dealsTagId, e.dealsTagName, e.departmentId ?? null, e.description || null, actor, JSON.stringify(e.tags || [])]);
+          added += r.rowCount;
+        }
+        await client.query(SQL.audit, [actor, 'time_import', JSON.stringify({ ...summary, added })]);
+        await client.query('COMMIT');
+        return added;
+      } catch (err) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw err;
+      } finally { client.release(); }
+    },
+    async listTimeEntries({ status = null, limit = 2000 } = {}) {
+      const rows = status
+        ? (await q(`${SQL.timeSelect} WHERE e.status = ANY($1::text[]) ORDER BY e.id DESC LIMIT $2`, [[].concat(status), limit])).rows
+        : (await q(`${SQL.timeSelect} ORDER BY e.id DESC LIMIT $1`, [limit])).rows;
+      return rows.map(timeRowOut);
+    },
+    async postedTimeEntries() { return (await q(`${SQL.timeSelect} WHERE e.status = 'posted' ORDER BY e.id`)).rows.map(timeRowOut); },
+    async getTimeEntries(ids) { return (await q(`${SQL.timeSelect} WHERE e.id = ANY($1::bigint[]) ORDER BY e.id`, [ids.map(Number)])).rows.map(timeRowOut); },
+    async deleteTimeEntries(ids, actor) {
+      const r = await q(`DELETE FROM time_entries WHERE id = ANY($1::bigint[]) AND status = 'imported' AND time_run_id IS NULL RETURNING id`, [ids.map(Number)]);
+      await q(SQL.audit, [actor, 'time_delete', JSON.stringify({ entries: r.rows.map((x) => Number(x.id)) })]);
+      return r.rowCount;
+    },
+    async reserveTimePost(run, ids) {
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        const { rows } = await client.query(SQL.insertTimeRun, [run.ref, run.entity_id, run.je_date, run.total_cents, JSON.stringify(run.payload), run.created_by]);
+        const r = await client.query(SQL.reserveTime, [rows[0].id, ids.map(Number)]);
+        if (r.rowCount !== ids.length) throw new ShareTakenError('Some of these time entries are already posted or being posted.');
+        await client.query('COMMIT');
+        return Number(rows[0].id);
+      } catch (err) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw err;
+      } finally { client.release(); }
+    },
+    async updateTimeRun(id, fields) {
+      const keys = Object.keys(fields).filter((k) => ['status', 'campfire_je_id', 'je_number', 'error'].includes(k));
+      if (!keys.length) return;
+      await q(`UPDATE time_runs SET ${keys.map((k, i) => `${k} = $${i + 2}`).join(', ')}, updated_at = now() WHERE id = $1`, [id, ...keys.map((k) => fields[k])]);
+    },
+    async finishTimePost(id, { campfire_je_id, je_number }) {
+      await this.updateTimeRun(id, { status: 'complete', campfire_je_id, je_number, error: null });
+      await q(`UPDATE time_entries SET status = 'posted', updated_at = now() WHERE time_run_id = $1 AND status = 'imported'`, [id]);
+    },
+    async releaseTimePost(id, error) {
+      await this.updateTimeRun(id, { status: 'failed', error });
+      await q(`UPDATE time_entries SET time_run_id = NULL, updated_at = now() WHERE time_run_id = $1 AND status = 'imported'`, [id]);
+    },
+    async getTimeRun(id) { const r = (await q(SQL.timeRun, [id])).rows[0]; return r ? { ...r, id: Number(r.id), total_cents: Number(r.total_cents), entity_id: r.entity_id ? Number(r.entity_id) : null, campfire_je_id: r.campfire_je_id ? Number(r.campfire_je_id) : null } : null; },
+    async listTimeRuns(limit = 30) { return (await q(SQL.timeRuns, [limit])).rows.map((r) => ({ ...r, id: Number(r.id), total_cents: Number(r.total_cents), entry_count: Number(r.entry_count), campfire_je_id: r.campfire_je_id ? Number(r.campfire_je_id) : null })); },
+    async setTimeStatus(ids, status) { await q(`UPDATE time_entries SET status = $2, updated_at = now() WHERE id = ANY($1::bigint[]) AND status <> 'imported'`, [ids.map(Number), status]); },
     async addAdmin(email, by) { await q(SQL.addAdmin, [email, by]); },
     async removeAdmin(email) { await q(SQL.removeAdmin, [email]); },
     async getApprovers() {

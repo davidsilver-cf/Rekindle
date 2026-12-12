@@ -410,3 +410,52 @@ export async function listCustomers({ fresh = false } = {}) {
   customersCache = { at: Date.now(), rows: all };
   return all;
 }
+
+// Employees, for billing back time: Campfire vendors (how employees appear,
+// e.g. for expense reimbursements), with the Hourly Cost Rate custom field.
+let employeesCache = null;
+export async function listEmployees({ rateField = 'custom_field_hourly_cost_rate', fresh = false } = {}) {
+  if (!fresh && employeesCache && employeesCache.field === rateField && employeesCache.at > Date.now() - 300_000) return employeesCache.rows;
+  const limit = 200;
+  const all = [];
+  for (let offset = 0; offset < 20_000; offset += limit) {
+    const page = await request('/coa/api/vendor', { vendor_type: 'vendor', limit, offset });
+    const rows = Array.isArray(page) ? page : page.results || [];
+    all.push(...rows.filter((v) => !v.is_deleted && (v.vendor_type || 'vendor') === 'vendor' && v.status !== 'INACTIVE').map((v) => ({
+      id: v.id,
+      name: v.name || v.display_name || v.company_name || '',
+      email: (v.email || v.contact_email || v.billing_email || '').trim().toLowerCase() || null,
+      rate: v[rateField] == null || v[rateField] === '' ? null : Number(v[rateField]),
+    })));
+    if (rows.length < limit) break;
+  }
+  employeesCache = { at: Date.now(), field: rateField, rows: all };
+  return all;
+}
+
+// Tag groups (reporting dimensions such as Class or Location), for the time
+// import's tag columns. Campfire documents tags at /coa/api/tag; the group
+// list is tried at the paths it's likely to be, and the one that works is kept.
+let tagGroupPath = null;
+const TAG_GROUP_PATHS = ['/coa/api/v1/tag_group', '/coa/api/tag_group', '/coa/api/v1/tag-group', '/coa/api/tag-group'];
+export async function listTagGroups() {
+  const paths = tagGroupPath ? [tagGroupPath] : TAG_GROUP_PATHS;
+  let last;
+  for (const path of paths) {
+    try {
+      const all = [];
+      for (let offset = 0; offset < 5_000; offset += 200) {
+        const page = await request(path, { limit: 200, offset });
+        const rows = Array.isArray(page) ? page : page.results || [];
+        all.push(...rows.filter((g) => !g.is_deleted && g.is_active !== false).map((g) => ({ id: Number(g.id), name: g.name || g.slug || `Tag group ${g.id}` })));
+        if (rows.length < 200) break;
+      }
+      tagGroupPath = path;
+      return all;
+    } catch (err) {
+      last = err;
+      if (![403, 404, 405].includes(err.status)) throw err;
+    }
+  }
+  throw last;
+}

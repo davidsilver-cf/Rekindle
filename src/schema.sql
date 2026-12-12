@@ -210,3 +210,53 @@ ALTER TABLE deal_settings ADD COLUMN IF NOT EXISTS allocation_id bigint;
 
 -- A saved allocation that has split a line on an invoice or reclass can't be deleted.
 ALTER TABLE saved_allocations ADD COLUMN IF NOT EXISTS used_at timestamptz;
+
+-- Billing back time (at cost). Each time entry is imported (CSV, the time
+-- API, ...), valued at the employee's Hourly Cost Rate (a custom field on
+-- their Campfire vendor record, saved here so later rate changes don't touch
+-- it), then posted to the unbilled account by a time journal entry. Once
+-- posted it is billed back like a bill line: allocated, approved, invoiced.
+--   imported -> posted -> billed (or expensed)
+CREATE TABLE IF NOT EXISTS time_runs (
+  id              bigserial PRIMARY KEY,
+  ref             text NOT NULL UNIQUE,
+  entity_id       bigint,
+  je_date         date NOT NULL,
+  total_cents     bigint NOT NULL,
+  status          text NOT NULL CHECK (status IN ('creating', 'complete', 'failed', 'unknown')),
+  campfire_je_id  bigint,
+  je_number       text,
+  error           text,
+  payload         jsonb,
+  created_by      text NOT NULL,
+  created_at      timestamptz NOT NULL DEFAULT now(),
+  updated_at      timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS time_entries (
+  id              bigserial PRIMARY KEY,
+  entry_key       text NOT NULL UNIQUE,   -- source + external id, or the row's own fields: the same entry is never imported twice
+  source          text NOT NULL,
+  external_id     text,
+  entry_date      date NOT NULL,
+  employee_email  text,
+  employee_name   text NOT NULL,
+  vendor_id       bigint,
+  hours           numeric(7,2) NOT NULL CHECK (hours > 0),
+  rate_cents      bigint NOT NULL CHECK (rate_cents > 0),
+  cost_cents      bigint NOT NULL CHECK (cost_cents > 0),
+  deals_tag_id    bigint NOT NULL,
+  deals_tag_name  text NOT NULL,
+  department_id   bigint,
+  description     text,
+  status          text NOT NULL DEFAULT 'imported' CHECK (status IN ('imported', 'posted', 'billed', 'expensed')),
+  time_run_id     bigint REFERENCES time_runs (id),
+  imported_by     text NOT NULL,
+  imported_at     timestamptz NOT NULL DEFAULT now(),
+  updated_at      timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS time_entries_status_idx ON time_entries (status);
+CREATE INDEX IF NOT EXISTS time_entries_run_idx ON time_entries (time_run_id);
+
+-- Other tags a time entry carries (Class, Location, ... one import column per
+-- tag group): [{ id, group, name }], put on its journal entry and invoice lines.
+ALTER TABLE time_entries ADD COLUMN IF NOT EXISTS tags jsonb NOT NULL DEFAULT '[]'::jsonb;

@@ -35,7 +35,7 @@ export function unbilledRows(plan, groups, today) {
   for (const l of plan.lines) {
     const age = ageDays(l.billDate, today);
     const row = (stage, cents, shares = []) => rows.push({
-      lineId: l.lineId, billId: l.billId, billNumber: l.billNumber, vendorName: l.vendorName, billDate: l.billDate,
+      lineId: l.lineId, billId: l.time ? null : l.billId, billNumber: l.billNumber, vendorName: l.vendorName, billDate: l.billDate,
       age, bucket: bucketOf(age), description: l.description, deal: l.dealsTag || 'No deal',
       category: l.rechargeCategory || 'Uncategorized', billingType: l.billingType, stage, cents, shares,
     });

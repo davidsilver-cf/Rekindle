@@ -175,7 +175,11 @@ export function planBills(bills, config, { invoiced = new Set(), reclassed = new
   for (const bill of bills) {
     for (const line of bill.lines || []) {
       const p = planLine(bill, line, config);
-      if (p) lines.push(p);
+      if (!p) continue;
+      // A posted time entry (see time.js) lives in Rekindle, not on a Campfire
+      // bill: nothing to stamp, and it carries its hours and journal entry.
+      if (bill.rekindleTime) { p.stamps = []; p.time = bill.time; }
+      lines.push(p);
     }
   }
   for (const l of lines) {

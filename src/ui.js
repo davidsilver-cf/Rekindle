@@ -124,6 +124,11 @@ const FLAME = `<svg width="28" height="28" viewBox="0 0 24 24" fill="none" style
 // page (target _top); on Rekindle's own site they open a new tab.
 const CAMPFIRE_APP = () => (process.env.CAMPFIRE_APP_URL || 'https://app.meetcampfire.com').replace(/\/$/, '');
 const CF_PATHS = { invoice: '/v2/accounting/invoices/', je: '/v2/accounting/journal-entry/', bill: '/v2/accounting/bills/' };
+// The source of an unbilled line: its bill, or for time its journal entry.
+export function sourceLink(l, embedded = false) {
+  if (l.time) return `${l.time.jeId ? cfLink('je', l.time.jeId, l.billNumber, embedded) : esc(l.billNumber)}`;
+  return l.billId ? cfLink('bill', l.billId, l.billNumber, embedded) : esc(l.billNumber);
+}
 export function cfLink(kind, id, text, embedded = false) {
   if (!id) return esc(text);
   return `<a href="${esc(CAMPFIRE_APP() + CF_PATHS[kind] + encodeURIComponent(id))}" target="${embedded ? '_top' : '_blank'}" rel="noopener" title="Open in Campfire">${esc(text)}</a>`;
@@ -158,6 +163,7 @@ export function layout({ active, title, body, ctx, scripts = [] }) {
     ['/', 'queue', 'Billback Queue', ctx.plan.lines.length, false, 'Pending lines'],
     ['/deals', 'deals', 'Deals', needSetup || null, true, `${needSetup} deal${needSetup === 1 ? '' : 's'} need${needSetup === 1 ? 's' : ''} setup`],
     ['/allocations', 'allocations', 'Allocations', null, false, ''],
+    ...(ctx.admin ? [['/time', 'time', 'Time', ctx.timeReady || null, false, 'Time entries ready to post']] : []),
     ['/reclass', 'reclass', 'Reclass', ctx.reclass?.waiting?.length || null, false, 'Expense lines waiting to be reclassed'],
     ['/approvals', 'approvals', 'Approvals', ctx.groups ? ctx.groups.filter((g) => g.status !== 'approved').length || null : null, false, 'Deals waiting for approval'],
     ['/invoices', 'invoices', 'Invoices', ctx.plan.customers.length || null, false, 'Invoices in this run'],
@@ -274,7 +280,7 @@ export function queuePage(ctx, flash, requested = readFilters(new URLSearchParam
       const box = st === 'to_stamp' && canStamp
         ? `<input type="checkbox" name="line" value="${esc(l.lineId)}" form="stamp-form" class="pick" aria-label="Select line ${esc(l.lineId)}">`
         : `<input type="checkbox" disabled aria-label="Line ${esc(l.lineId)} cannot be stamped">`;
-      return `<tr><td class="check">${box}</td><td>${l.billId ? cfLink('bill', l.billId, l.billNumber, Boolean(ctx.embed)) : esc(l.billNumber)}</td><td class="muted">${esc(l.lineId)}</td><td class="wrap">${esc(l.description)}</td><td class="wrap">${esc(l.dealsTag ?? '—')}</td>
+      return `<tr><td class="check">${box}</td><td>${sourceLink(l, Boolean(ctx.embed))}</td><td class="muted">${l.time ? 'Time' : esc(l.lineId)}</td><td class="wrap">${esc(l.description)}</td><td class="wrap">${esc(l.dealsTag ?? '—')}</td>
 <td>${typePill(l.billingType)}</td><td>${customerCell(l)}</td><td>${pill(STATES[st], STATE_STYLE[st])}</td><td class="num">${usd(l.amountCents)}</td></tr>`;
     })
     .join('');
@@ -913,7 +919,7 @@ export function reclassPage(ctx, flash = null) {
       ? `<input type="checkbox" class="pick" name="line" value="${esc(l.lineId)}" form="reclass-form" aria-label="Select line ${esc(l.lineId)}">`
       : '<input type="checkbox" disabled aria-label="Can\'t be reclassed yet">';
     const to = problem ? `<span class="no">${esc(problem)}</span>${ctx.admin ? ' <a href="/settings#reclass-accounts">Set</a>' : ''}` : esc(acct.account_label || `Account ${acct.account_id}`);
-    return `<tr><td class="check">${box}</td><td>${l.billId ? cfLink('bill', l.billId, l.billNumber, Boolean(ctx.embed)) : esc(l.billNumber)}<div class="small muted">${esc(l.vendorName || '')}</div></td><td class="wrap">${esc(l.description || '')}</td><td>${esc(l.dealsTag || '')}</td><td>${esc(l.rechargeCategory || '—')}</td>
+    return `<tr><td class="check">${box}</td><td>${sourceLink(l, Boolean(ctx.embed))}<div class="small muted">${esc(l.vendorName || '')}</div></td><td class="wrap">${esc(l.description || '')}</td><td>${esc(l.dealsTag || '')}</td><td>${esc(l.rechargeCategory || '—')}</td>
 <td class="wrap">${to}</td><td>${pill(l.status, l.status === 'To be expensed' ? 'background:var(--warn-tint);color:var(--warn)' : 'background:var(--hover);color:var(--nav-ink)')}</td><td class="num">${usd(reclassAmount(l))}${shareNote(l)}</td></tr>`;
   }).join('');
   let why = '';
@@ -1182,5 +1188,128 @@ ${newCompanies.length ? `<div><b>${plural(newCompanies.length, 'new company', 'n
   return layout({
     active: 'deals', title: 'Import deals', ctx,
     body: `<div>${crumbs}<h1 class="title" style="margin-top:6px">Import deals &amp; splits</h1><p class="sub">Set up many deals at once, or load a firm's allocation schedule, from a CSV file.${filename ? ` File: <b>${esc(filename)}</b>.` : ''}</p></div>${body}`,
+  });
+}
+
+
+// ---- Time: billing back time at cost
+const hrs = (h) => Number(h).toLocaleString('en-US', { maximumFractionDigits: 2 });
+const TIME_STATUS = {
+  imported: ['Ready to post', 'background:var(--warn-tint);color:var(--warn)'],
+  posted: ['In billback', 'background:var(--t-deal-bg);color:var(--t-deal)'],
+  billed: ['Billed', 'background:var(--good-tint);color:var(--good)'],
+  expensed: ['Expensed', 'background:var(--hover);color:var(--nav-ink)'],
+};
+const TIME_RUN_STATUS = {
+  creating: ['Posting…', 'background:var(--warn-tint);color:var(--warn)'],
+  complete: ['Posted', 'background:var(--good-tint);color:var(--good)'],
+  failed: ['Not posted', 'background:var(--bad-tint);color:var(--bad)'],
+  unknown: ['Check Campfire', 'background:var(--bad-tint);color:var(--bad)'],
+};
+
+function timeHistory(ctx, runs) {
+  if (!runs.length) return '';
+  const rows = runs.map((r) => {
+    const [label, style] = TIME_RUN_STATUS[r.status] || [r.status, ''];
+    const resolve = ctx.admin && r.status === 'unknown' ? `<form class="inline" method="post" action="/time/resolve"><input type="hidden" name="run" value="${esc(r.id)}">
+<label class="filter" style="min-width:120px"><span>Campfire journal entry ID</span><input name="campfire_id" inputmode="numeric" pattern="[0-9]*" placeholder="if it was posted"></label>
+<button class="btn sm" type="submit" name="outcome" value="found">It was posted</button>
+<button class="btn sm" type="submit" name="outcome" value="not_created">It wasn't posted</button></form>` : '';
+    return `<tr><td>${esc(atET(r.created_at))}</td><td>${esc(r.je_date)}<div class="small muted">${esc(r.ref)}</div></td><td>${r.je_number ? cfLink('je', r.campfire_je_id, r.je_number, ctx.embed) : '—'}</td><td>${esc(r.entry_count)}</td><td class="num">${usd(r.total_cents)}</td>
+<td>${pill(label, style)}${r.error ? `<div class="small no" style="white-space:normal;max-width:360px;margin-top:4px">${esc(r.error)}</div>` : ''}</td><td style="white-space:normal">${resolve}</td></tr>`;
+  }).join('');
+  return `<div class="card"><div class="cardhead"><h2>Time journal entries</h2><span class="small muted">Newest first</span></div>
+<div class="scroll"><table><thead><tr><th>When</th><th>JE date</th><th>Journal entry</th><th>Entries</th><th class="num">At cost</th><th>Status</th><th></th></tr></thead><tbody>${rows}</tbody></table></div></div>`;
+}
+
+export function timePage(ctx, { entries = [], runs = [], problems = [], show = 'open', flash = null } = {}) {
+  const durable = ctx.storeKind === 'postgres' || process.env.REKINDLE_ALLOW_MEMORY_STORE === 'true';
+  const canPost = ctx.admin && ctx.write && !ctx.demo && durable && !problems.length;
+  const ready = entries.filter((e) => e.status === 'imported' && !e.time_run_id);
+  const shown = show === 'all' ? entries : entries.filter((e) => e.status === 'imported' || e.status === 'posted');
+  const total = (xs) => xs.reduce((t, e) => t + Number(e.cost_cents), 0);
+  const totalHours = (xs) => xs.reduce((t, e) => t + Number(e.hours), 0);
+  const rows = shown.map((e) => {
+    const [label, style] = TIME_STATUS[e.status] || [e.status, ''];
+    const pickable = e.status === 'imported' && !e.time_run_id;
+    const box = ctx.admin && pickable ? `<input type="checkbox" class="pick" name="entry" value="${esc(e.id)}" form="time-form" aria-label="Select time entry ${esc(e.id)}">` : '<input type="checkbox" disabled aria-label="Already posted">';
+    const je = e.je_number ? cfLink('je', e.campfire_je_id, e.je_number, ctx.embed) : (e.time_run_id && e.status === 'imported' ? '<span class="small muted">posting…</span>' : '—');
+    return `<tr><td class="check">${box}</td><td>${esc(shortDate(e.entry_date))}</td><td>${esc(e.employee_name)}<div class="small muted">${esc(e.employee_email || '')}</div></td><td>${esc(e.deals_tag_name)}</td><td class="wrap">${esc(e.description || '')}${(e.tags || []).length ? `<div class="small muted">${esc(e.tags.map((t) => t.name).join(' · '))}</div>` : ''}</td>
+<td class="num">${esc(hrs(e.hours))}</td><td class="num">${usd(e.rate_cents)}</td><td class="num">${usd(e.cost_cents)}</td><td>${pill(label, style)}</td><td>${je}</td></tr>`;
+  }).join('');
+  let why = '';
+  if (!ctx.admin) why = 'Only admins can post time.';
+  else if (ctx.demo) why = 'Demo mode: connect Campfire to post time.';
+  else if (!ctx.write) why = 'Writing to Campfire is off (REKINDLE_WRITE).';
+  else if (!durable) why = 'Connect the database (DATABASE_URL) first.';
+  const flashHtml = flash ? `<div class="banner ${flash.ok ? 'good' : 'bad'}" style="white-space:pre-line">${esc(flash.text)}</div>` : '';
+  const setupHtml = problems.length ? `<div class="banner demo"><b>Before time can be posted:</b><ul style="margin:8px 0 0;padding-left:20px">${problems.map((p) => `<li>${esc(p)}</li>`).join('')}</ul></div>` : '';
+  const tabs = `<div class="tabs" style="padding:0;border:0;background:none"><a href="/time"${show !== 'all' ? ' class="on"' : ''}>Open</a><a href="/time?show=all"${show === 'all' ? ' class="on"' : ''}>All</a></div>`;
+  return layout({
+    active: 'time', title: 'Time', ctx, scripts: ['/static/queue.js'],
+    body: `${flashHtml}<div class="head"><div><h1 class="title">Time</h1><p class="sub">Hours billed back at cost. Import them from anywhere, post them to unbilled receivable, and they're approved and invoiced with the deal's expenses.</p></div>
+<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end">${ctx.admin ? '<a class="btn" href="/time/import">Import time</a>' : ''}
+${canPost ? `<form id="time-form" method="post" action="/time/post" class="inline"><label class="filter" style="min-width:160px"><span>Journal entry date</span><input type="date" name="date" value="${esc(todayLocal())}" required></label><button class="btn primary" type="submit" id="stamp-selected" data-verb="Post">Post selected</button><button class="btn" type="submit" formaction="/time/delete" formnovalidate title="Remove entries imported by mistake (only ones not yet posted)">Delete selected</button></form>` : `<button class="btn primary" type="button" disabled title="${esc(why || problems.join(' '))}">Post selected</button>`}</div></div>
+${setupHtml}${why && ctx.admin && !problems.length ? `<p class="sub" style="margin:0">${esc(why)}</p>` : ''}
+<div class="card"><div class="selbar"><span>${ready.length} ready to post · ${esc(hrs(totalHours(ready)))} hrs · ${usd(total(ready))}</span>${tabs}${canPost ? '<span id="sel-count" aria-live="polite"></span>' : ''}</div>
+<div class="scroll"><table><thead><tr><th class="check">${canPost ? '<input type="checkbox" id="select-all" aria-label="Select all entries ready to post">' : ''}</th><th>Date</th><th>Employee</th><th>Deal</th><th>Description</th><th class="num">Hours</th><th class="num">Cost rate</th><th class="num">At cost</th><th>Status</th><th>Journal entry</th></tr></thead>
+<tbody>${rows || `<tr><td colspan="10" class="muted">${show === 'all' ? 'No time imported yet.' : 'No open time entries.'} ${ctx.admin ? '<a href="/time/import">Import time</a>' : ''}</td></tr>`}</tbody></table></div></div>
+<p class="sub" style="margin:0">Posting makes one journal entry: each entry debits unbilled receivable and credits the time recovery account, tagged with its deal and the Recharge Category for time. From then on it's on the Billback Queue: split by the deal's owners on the day the work was done, approved with the deal's expenses, and invoiced at cost. Each entry keeps the cost rate it was imported with.</p>
+${timeHistory(ctx, runs)}`,
+  });
+}
+
+export function confirmTimePostPage(ctx, { entries, date, problems = [], recoveryLabel = 'time recovery account' }) {
+  const total = entries.reduce((t, e) => t + Number(e.cost_cents), 0);
+  const hours = entries.reduce((t, e) => t + Number(e.hours), 0);
+  const byDeal = new Map();
+  for (const e of entries) byDeal.set(e.deals_tag_name, (byDeal.get(e.deals_tag_name) || 0) + Number(e.cost_cents));
+  const rows = [...byDeal.entries()].map(([deal, cents]) => `<tr><td>Dr unbilled receivable · ${esc(deal)}</td><td class="num">${usd(cents)}</td><td></td></tr>`).join('')
+    + `<tr><td>Cr ${esc(recoveryLabel)}</td><td></td><td class="num">${usd(total)}</td></tr>`;
+  const hidden = entries.map((e) => `<input type="hidden" name="entry" value="${esc(e.id)}">`).join('');
+  return layout({
+    active: 'time', title: 'Post time', ctx,
+    body: `<div><span class="small muted"><a href="/time">Time</a> › Post</span><h1 style="margin-top:6px">Post ${entries.length} time entr${entries.length === 1 ? 'y' : 'ies'} · ${esc(hrs(hours))} hrs · ${usd(total)}</h1>
+<p class="sub">This posts a real journal entry in Campfire dated ${esc(date)}. The entries then join the Billback Queue for approval and invoicing. A mistake is fixed by reversing the entry in Campfire.</p></div>
+${problems.length ? `<div class="banner bad">${problems.map(esc).join('<br>')}</div>` : ''}
+<div class="card"><div class="scroll"><table><thead><tr><th>Account</th><th class="num">Debit</th><th class="num">Credit</th></tr></thead><tbody>${rows}</tbody></table></div>
+<form method="post" action="/time/post" class="pad" style="flex-direction:row;gap:8px">${hidden}<input type="hidden" name="date" value="${esc(date)}">
+${problems.length ? '<span class="no">Fix the problems above first.</span>' : '<button class="btn primary" type="submit" name="confirm" value="yes">Post time in Campfire</button>'}<a class="btn" href="/time">Cancel</a></form></div>`,
+  });
+}
+
+export function timeImportPage(ctx, { result = null, text = '', filename = '', error = null } = {}) {
+  const field = 'padding:8px 10px;border:1px solid var(--field-line);border-radius:8px;font:inherit;background:var(--surface);color:var(--ink)';
+  const upload = `<form class="card pad" method="post" action="/time/import/preview" enctype="multipart/form-data" style="gap:14px;max-width:760px">
+<h2>1. Export time from wherever it's kept</h2>
+<p class="sub" style="margin:0">One row per person, per day, per deal: <b>entry_date</b>, <b>employee_email</b> (or <b>employee_name</b>), <b>hours</b>, <b>deal</b>, <b>description</b>, and optionally <b>external_id</b> (the entry's ID in the tool it came from) and a column for each of the workspace's tag groups (Class, Location, …) with a tag's name, which goes on the journal entry and invoice line. Column names are matched loosely, so most timesheet exports work after renaming a column or two.</p>
+<div><a class="btn" href="/time/import/template.csv" download>Download template (CSV)</a></div>
+<h2 style="margin-top:6px">2. Upload it</h2>
+<label class="filter" style="flex:none;width:100%"><span>CSV file</span><input type="file" name="file" accept=".csv,text/csv,text/plain" style="${field}"></label>
+<details><summary class="small" style="cursor:pointer;color:var(--accent-dark)">Or paste the rows instead</summary>
+<textarea name="csv" rows="8" style="${field};width:100%;margin-top:8px;font-family:ui-monospace,monospace;font-size:12px" placeholder="entry_date,employee_email,employee_name,hours,deal,description,external_id">${esc(text)}</textarea></details>
+<p class="small muted" style="margin:0">Each employee is matched to their Campfire vendor record by email (or exactly the same name), and valued at its <b>Hourly Cost Rate</b>. Deals are matched by name and must already be set up. Rows already imported are skipped, so re-uploading an export is safe.</p>
+<div style="display:flex;gap:8px"><button class="btn primary" type="submit">Preview</button><a class="btn" href="/time">Cancel</a></div></form>`;
+  let body;
+  if (!result) body = `${error ? `<div class="banner bad">${esc(error)}</div>` : ''}${upload}`;
+  else {
+    const { errors, warnings = [], entries, duplicates = 0 } = result;
+    const total = entries.reduce((t, e) => t + e.costCents, 0);
+    const hours = entries.reduce((t, e) => t + e.hours, 0);
+    const problems = errors.length ? `<div class="banner bad"><b>${errors.length} problem${errors.length === 1 ? '' : 's'} to fix. Nothing has been saved.</b> Fix the file and upload it again.<ul style="margin:8px 0 0;padding-left:20px">${errors.slice(0, 200).map((e) => `<li>${esc(e)}</li>`).join('')}${errors.length > 200 ? `<li>…and ${errors.length - 200} more</li>` : ''}</ul></div>` : '';
+    const warnHtml = warnings.length ? `<div class="banner" style="background:var(--warn-tint);color:var(--warn)"><ul style="margin:0;padding-left:20px">${warnings.map((w) => `<li>${esc(w)}</li>`).join('')}</ul></div>` : '';
+    const dupHtml = duplicates ? `<p class="sub" style="margin:0">${duplicates} row${duplicates === 1 ? ' was' : 's were'} already imported and will be skipped.</p>` : '';
+    const rows = entries.map((e) => `<tr><td class="muted">${esc(e.row)}</td><td>${esc(shortDate(e.date))}</td><td>${esc(e.employeeName)}</td><td>${esc(e.dealsTagName)}${e.billingType === 'Expense' ? ' <span class="small muted">(Expense)</span>' : ''}</td><td class="wrap">${esc(e.description || '')}</td><td class="small">${esc((e.tags || []).map((t) => t.name).join(', '))}</td><td class="num">${esc(hrs(e.hours))}</td><td class="num">${usd(e.rateCents)}</td><td class="num">${usd(e.costCents)}</td></tr>`).join('');
+    const table = entries.length ? `<div class="card"><div class="cardhead"><h2>${errors.length ? 'Rows that check out' : 'What will be imported'}</h2><span class="small muted">${entries.length} entr${entries.length === 1 ? 'y' : 'ies'} · ${esc(hrs(hours))} hrs · ${usd(total)} at cost</span></div>
+<div class="scroll"><table><thead><tr><th>Row</th><th>Date</th><th>Employee</th><th>Deal</th><th>Description</th><th>Tags</th><th class="num">Hours</th><th class="num">Cost rate</th><th class="num">At cost</th></tr></thead><tbody>${rows}</tbody></table></div></div>` : '';
+    const confirm = !errors.length && entries.length
+      ? `<form method="post" action="/time/import/save" class="inline" style="gap:8px"><textarea name="csv" hidden>${esc(text)}</textarea><input type="hidden" name="confirm" value="yes"><button class="btn primary" type="submit">Import ${entries.length} entr${entries.length === 1 ? 'y' : 'ies'}</button><a class="btn" href="/time/import">Start again</a></form>`
+      : `<div><a class="btn" href="/time/import">Start again</a></div>`;
+    const nothing = !errors.length && !entries.length ? '<div class="banner demo">Nothing new to import: every row is already in Rekindle.</div>' : '';
+    body = `${error ? `<div class="banner bad">${esc(error)}</div>` : ''}${problems}${nothing}${warnHtml}${dupHtml}${table}${confirm}`;
+  }
+  return layout({
+    active: 'time', title: 'Import time', ctx,
+    body: `<div><span class="small muted"><a href="/time">Time</a> › Import</span><h1 class="title" style="margin-top:6px">Import time</h1><p class="sub">From any timesheet tool, a spreadsheet, or by hand.${filename ? ` File: <b>${esc(filename)}</b>.` : ''}</p></div>${body}`,
   });
 }

@@ -17,6 +17,7 @@ import { fmtPct } from './format.js';
 // Steps 3 and 4 can be retried as often as needed.
 import { invoiceData, buildInvoicePdf, invoiceFilename } from './invoice-pdf.js';
 import { buildStatusUpdate } from './writer.js';
+import { isTimeId, markTimeLines, timeBill, timeEntryIdOf } from './time.js';
 
 const addDays = (iso, days) => {
   const [y, m, d] = iso.split('-').map(Number);
@@ -179,7 +180,12 @@ export async function retagRun(runId, { store, api, config, log = () => {} }) {
   }
   const items = await store.runItems(run.id);
   const bills = new Map();
-  for (const billId of new Set(items.map((i) => i.bill_id))) bills.set(billId, await api.getBill(billId));
+  for (const billId of new Set(items.map((i) => i.bill_id))) {
+    if (isTimeId(billId)) {
+      const [entry] = store.getTimeEntries ? await store.getTimeEntries([timeEntryIdOf(billId)]) : [];
+      if (entry) bills.set(billId, timeBill(entry, config));
+    } else bills.set(billId, await api.getBill(billId));
+  }
   const billLine = (id) => [...bills.values()].flatMap((b) => b.lines).find((l) => l.id === id);
   const wanted = order.map((lineId) => {
     const l = billLine(lineId);
@@ -260,6 +266,8 @@ export async function advanceRun(runId, { store, api, config, log = () => {} }) 
         byBill.get(i.bill_id).set(i.line_id, done ? billed : partly);
       }
       for (const [billId, statusByLine] of byBill) {
+        // A time entry has no Campfire bill: it's marked in Rekindle.
+        if (isTimeId(billId)) { await markTimeLines(statusByLine, { store, config }); continue; }
         const bill = await api.getBill(billId);
         const update = buildStatusUpdate(bill, statusByLine, statusIds);
         if (update) await api.updateBill(update);

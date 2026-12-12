@@ -100,6 +100,19 @@
       "end": null
     }
   ],
+  "time": {
+    "_comment": "Billing back time at cost. Each employee is a Campfire vendor whose Hourly Cost Rate custom field (rateField) values their hours. Posting time debits the unbilled account and credits recoveryAccountId (a contra account under salaries), tagged with the deal and the Recharge Category for time. Each can be set on Render instead: REKINDLE_TIME_RECOVERY_ACCOUNT_ID, REKINDLE_TIME_CATEGORY_TAG_ID, REKINDLE_UNBILLED_ACCOUNT_ID, REKINDLE_TIME_ENTITY_ID.",
+    "rateField": "custom_field_hourly_cost_rate",
+    "rechargeCategoryTagId": null,
+    "rechargeCategoryName": "Professional Time",
+    "recoveryAccountId": null,
+    "unbilledAccountId": 1484989,
+    "entityId": 57560,
+    "demoEmployees": [
+      { "id": 900001, "name": "Jordan Smith", "email": "jsmith@examplecapital.com", "rate": 185 },
+      { "id": 900002, "name": "Aisha Khan", "email": "akhan@examplecapital.com", "rate": 140 }
+    ]
+  },
   "invoice": {
     "_comment": "Branding for invoice PDFs. Leave a field empty to leave it off the PDF. fromName defaults to the Campfire entity on the bill.",
     "fromName": null,
