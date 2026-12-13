@@ -64,6 +64,20 @@ Bill back expenses for entities whose currency isn't USD, such as a GBP or CAD e
 
 **Status:** not started.
 
+### A separate unbilled account for time
+
+Post time to its own unbilled account (e.g. 13195 Unbilled Time) instead of 13190, so the balance sheet shows unbilled time and unbilled expenses apart.
+
+**Scope:**
+
+- **Workspace setup:** an optional **Unbilled time account**; blank keeps time on 13190 as today.
+- **Posting time** debits it (Dr 13195 / Cr the time recovery account).
+- **Invoicing** credits it for time lines, so it clears when time is invoiced. That needs a second invoice product (Invoice Credit Account = 13195), or invoice lines that name the account.
+- **Reclass** of time on an Expense deal credits it too.
+- Allocation, approval, the Billback Queue and the Dashboard work as they do now.
+
+**Status:** not started. 13195 Unbilled Time exists in the sandbox workspace.
+
 ### Time at cost plus (add-on)
 
 Bill time at cost plus a markup, sold as an add-on to billing back time at cost.
