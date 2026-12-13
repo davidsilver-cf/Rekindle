@@ -40,7 +40,8 @@ const fake = http.createServer((req, res) => {
     if (url.pathname === '/coa/api/v1/bill' && req.method === 'GET') return json(200, { results: bills });
     if (url.pathname === '/coa/api/v1/tag_group') return json(200, { results: tagGroups });
     if (url.pathname === '/coa/api/tag') return json(200, { results: tags[url.searchParams.get('group')] || [] });
-    if (url.pathname === '/coa/api/account/balance-sheet') return json(200, { results: accounts });
+    // Like Campfire: no account_type = balance-sheet accounts only.
+    if (url.pathname === '/coa/api/account/balance-sheet') return json(200, { results: url.searchParams.has('account_type') ? accounts.filter((a) => a.number >= '6') : accounts.filter((a) => a.number < '6') });
     if (url.pathname === '/coa/api/vendor') return json(200, { results: url.searchParams.get('vendor_type') === 'vendor' ? vendors : [] });
     if (url.pathname === '/coa/api/journal_entry' && req.method === 'POST') { const je = { id: 8800 + sent.jes.length, ...JSON.parse(body) }; sent.jes.push(je); return json(201, je); }
     res.statusCode = 404; res.end();

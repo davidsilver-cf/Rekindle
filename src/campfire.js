@@ -462,14 +462,18 @@ export async function listTagGroups() {
 
 // Every active account (for Settings → Workspace setup: finding 13190's ID and
 // the time recovery account by name).
+// Without an account_type this endpoint returns balance-sheet accounts only,
+// so expense accounts (the time recovery account) are asked for separately.
 export async function listAccounts() {
   const limit = 500;
-  const all = [];
-  for (let offset = 0; offset < 20_000; offset += limit) {
-    const page = await request('/coa/api/account/balance-sheet', { include_inactive: false, limit, offset });
-    const rows = Array.isArray(page) ? page : page.results || [];
-    all.push(...rows.filter((a) => !a.is_deleted && a.status !== 'INACTIVE'));
-    if (rows.length < limit) break;
+  const byId = new Map();
+  for (const types of [null, ['OPERATING_EXPENSES', 'COGS', 'OTHER_EXPENSE']]) {
+    for (let offset = 0; offset < 20_000; offset += limit) {
+      const page = await request('/coa/api/account/balance-sheet', { include_inactive: false, ...(types ? { account_type: types } : {}), limit, offset });
+      const rows = Array.isArray(page) ? page : page.results || [];
+      for (const a of rows) if (!a.is_deleted && a.status !== 'INACTIVE') byId.set(a.id, a);
+      if (rows.length < limit) break;
+    }
   }
-  return all.map((a) => ({ id: a.id, number: a.number ?? null, name: a.name || '', label: a.name_and_number || [a.number, a.name].filter(Boolean).join(' - ') }));
+  return [...byId.values()].map((a) => ({ id: a.id, number: a.number ?? null, name: a.name || '', label: a.name_and_number || [a.number, a.name].filter(Boolean).join(' - ') }));
 }
