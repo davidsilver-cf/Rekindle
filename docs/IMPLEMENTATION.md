@@ -88,7 +88,7 @@ Set up the account, tags, fields and product Rekindle reads. You don't need to n
 | Accounts | An expense account per Recharge Category | Reclass | Where costs not billed back go |
 | Entity | Invoice Message | Optional | Payment instructions on the PDF |
 | Custom field | **Hourly Cost Rate** on payees (`hourly_cost_rate`) | Time | Number: each employee's loaded hourly cost |
-| Payees | For each person whose time is billed: an **Employee** payee (EMP-…) and a **Vendor** payee (VEN-…) | Time | The Employee payee holds their **email** and **Hourly Cost Rate**; the Vendor payee is the one their expense reimbursements and cards are booked to |
+| Payees | An **Employee** payee (EMP-…) for each person whose time is billed | Time | With their **email** and **Hourly Cost Rate** |
 | Account | A time recovery account, e.g. 6090 Salary Recoveries | Time | Contra account under salaries; name it with "Recover" and Find in Campfire picks it |
 
 The steps below set these up in order.
@@ -111,10 +111,7 @@ The steps below set these up in order.
 6. **Payment instructions.** For each entity that invoices (Settings → Entities → the entity → **Invoice**), enter the payment instructions in **Invoice Message**, one item per line. Rekindle prints it, line breaks and all, in a **Payment Information** box on the PDF between the invoice summary and the supporting detail, and puts it on the Campfire invoice's message. Leave it blank and the box is left off.
 7. **Time (if billing back time).**
    - On payees, a **Number** custom field named **`hourly_cost_rate`** (label "Hourly Cost Rate", object Payee).
-   - **Every person whose time is billed needs two payee records** (Settings → Payees):
-     - an **Employee** payee (EMP-…) with their **email** and their **Hourly Cost Rate** (loaded hourly cost). This is the record Rekindle reads: it matches time to the person by email, or by exactly the same name, and puts this payee on the time journal entry lines.
-     - a **Vendor** payee (VEN-…), which their expense reimbursements and card charges are booked to.
-     If someone has only a Vendor payee, Rekindle uses it, with the rate and email on it; when a person has both, the Employee payee wins.
+   - **Every person whose time is billed needs an Employee payee** (Settings → Payees, type Employee, EMP-…) with their **email** and their **Hourly Cost Rate** (loaded hourly cost). Rekindle matches time to the person by email, or by exactly the same name, and puts this payee on the time journal entry lines. No Vendor payee is needed for time. (If a firm keeps someone only as a Vendor payee, Rekindle reads that instead; if a person has both, the Employee payee is used.)
    - A **Professional Time** tag in the Recharge Category tag group (note its ID). It labels time on the invoice and the PDF, and in Reclass it maps to the account time on an Expense deal moves to (usually the salaries account the recovery account sits under).
    - A **time recovery account**: a contra-expense account under salaries, for example 6090 Salary Recoveries. Posting time credits it. Note its ID, and the ID of 13190.
 8. **AP process.** Make sure AP codes reimbursable lines to 13190 with a Deals tag, a Recharge Category, and Billback Status = Pending.
