@@ -64,6 +64,21 @@ Bill back expenses for entities whose currency isn't USD, such as a GBP or CAD e
 
 **Status:** not started.
 
+### Time as a % of the month
+
+Let people report time as a share of a period ("40% Falcon, 30% Harbor in December") instead of hours, as many PE firms allocate deal-team time.
+
+**Scope:** % rows come in the same ways as hours (CSV import, Ember, the time API) with a **period** (a month) in place of a date, and go through the same posting, allocation, approval and invoicing. Each person's percentages for a period must not total more than 100%.
+
+**Options for valuing a %:**
+
+- **Convert to hours:** a standard number of hours per period (e.g. 160 a month), so 40% = 64 hours at the Hourly Cost Rate. Simplest; nothing downstream changes.
+- **% of monthly cost:** a **Monthly Cost** field on the employee's payee record, so 40% of $30,000 = $12,000. Closer to how firms allocate comp; needs the second field.
+
+**Open questions:** which date a % entry is split and booked on (period end?); whether a person can mix hours and % in one period.
+
+**Status:** not started.
+
 ### A separate unbilled account for time
 
 Post time to its own unbilled account (e.g. 13195 Unbilled Time) instead of 13190, so the balance sheet shows unbilled time and unbilled expenses apart.
