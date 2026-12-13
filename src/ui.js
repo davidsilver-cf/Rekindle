@@ -1236,7 +1236,7 @@ export function timePage(ctx, { entries = [], runs = [], problems = [], show = '
     const pickable = e.status === 'imported' && !e.time_run_id;
     const box = ctx.admin && pickable ? `<input type="checkbox" class="pick" name="entry" value="${esc(e.id)}" form="time-form" aria-label="Select time entry ${esc(e.id)}">` : '<input type="checkbox" disabled aria-label="Already posted">';
     const je = e.je_number ? cfLink('je', e.campfire_je_id, e.je_number, ctx.embed) : (e.time_run_id && e.status === 'imported' ? '<span class="small muted">posting…</span>' : '—');
-    return `<tr><td class="check">${box}</td><td>${esc(shortDate(e.entry_date))}</td><td>${esc(e.employee_name)}<div class="small muted">${esc(e.employee_email || '')}</div></td><td>${esc(e.deals_tag_name)}</td><td class="wrap">${esc(e.description || '')}${(e.tags || []).length ? `<div class="small muted">${esc(e.tags.map((t) => t.name).join(' · '))}</div>` : ''}</td>
+    return `<tr><td class="check">${box}</td><td>${esc(shortDate(e.entry_date))}</td><td>${esc(e.employee_name)}<div class="small muted">${esc(e.employee_email || '')}</div>${e.imported_by && String(e.imported_by).toLowerCase() !== String(e.employee_email || '').toLowerCase() ? `<div class="small muted">Logged ${esc(String(e.imported_by).startsWith('via ') ? e.imported_by : `by ${e.imported_by}`)}</div>` : ''}</td><td>${esc(e.deals_tag_name)}</td><td class="wrap">${esc(e.description || '')}${(e.tags || []).length ? `<div class="small muted">${esc(e.tags.map((t) => t.name).join(' · '))}</div>` : ''}</td>
 <td class="num">${esc(hrs(e.hours))}</td><td class="num">${usd(e.rate_cents)}</td><td class="num">${usd(e.cost_cents)}</td><td>${pill(label, style)}</td><td>${je}</td></tr>`;
   }).join('');
   let why = '';
@@ -1342,17 +1342,17 @@ ${missing.length ? `<div class="banner bad">Missing: ${missing.map((f) => esc(f.
 }
 
 // ---- Settings → API keys and the MCP connector
-const SCOPE_TEXT = { time: 'Log and see own time', admin: 'Admin: anyone\'s time, costs, unbilled' };
+const SCOPE_TEXT = { time: 'Log and see own time', shared: 'Shared connector (e.g. Ember): anyone\'s time, hours only', admin: 'Admin: anyone\'s time, costs, unbilled' };
 function apiKeysCard(keys, mcpUrl) {
   const field = 'min-height:36px;padding:0 8px;border:1px solid var(--field-line);border-radius:8px;font:inherit;background:var(--surface);color:var(--ink)';
   const rows = keys.map((k) => `<tr${k.revoked_at ? ' style="opacity:.6"' : ''}><td><b>${esc(k.name)}</b><div class="small muted"><code>${esc(k.prefix)}…</code></div></td><td>${esc(k.email)}</td><td>${esc(SCOPE_TEXT[k.scope] || k.scope)}</td><td class="small">${esc(atET(k.created_at))}<div class="muted">by ${esc(k.created_by)}</div></td><td class="small">${k.last_used_at ? esc(atET(k.last_used_at)) : 'Never'}</td>
 <td>${k.revoked_at ? pill('Revoked', 'background:var(--hover);color:var(--nav-ink)') : `<form method="post" action="/settings/api-keys/revoke"><input type="hidden" name="id" value="${esc(k.id)}"><button class="btn sm" type="submit">Revoke</button></form>`}</td></tr>`).join('');
   return `<div class="card" id="api-keys"><div class="pad"><h2 style="margin:0">API keys and MCP connector</h2>
-<p class="sub" style="margin:0">Each key belongs to one person, so time it logs is theirs and the audit log says who. A <b>time</b> key logs and lists its owner's own hours (no costs); an <b>admin</b> key can log anyone's time and see costs and unbilled amounts. Keys work for the time API (<code>POST /api/time</code>) and the MCP connector at <code>${esc(mcpUrl || '/mcp')}</code>. A key is shown once, when it's made.</p>
+<p class="sub" style="margin:0">Each key belongs to one person, so time it logs is theirs and the audit log says who. A <b>time</b> key logs and lists its owner's own hours (no costs). A <b>shared connector</b> key is for a tool where everyone shares one token, like Ember's: it logs anyone's time but must always be told whose, sees hours only, and each entry is marked as logged via that key. An <b>admin</b> key can log anyone's time and see costs and unbilled amounts. Keys work for the time API (<code>POST /api/time</code>) and the MCP connector at <code>${esc(mcpUrl || '/mcp')}</code>. A key is shown once, when it's made.</p>
 <form method="post" action="/settings/api-keys" class="inline" style="gap:8px;flex-wrap:wrap;align-items:flex-end">
 <label class="filter" style="min-width:180px"><span>Name</span><input name="name" required maxlength="80" placeholder="e.g. Jordan · Ember" style="${field}"></label>
-<label class="filter" style="min-width:220px"><span>Person's email</span><input name="email" type="email" required style="${field}"></label>
-<label class="filter" style="min-width:200px"><span>Can</span><select name="scope" style="${field}"><option value="time">Log and see own time</option><option value="admin">Admin</option></select></label>
+<label class="filter" style="min-width:220px"><span>Person's email</span><input name="email" type="email" required placeholder="for a shared key: who looks after it" style="${field}"></label>
+<label class="filter" style="min-width:200px"><span>Can</span><select name="scope" style="${field}"><option value="time">Log and see own time</option><option value="shared">Shared connector (e.g. Ember)</option><option value="admin">Admin</option></select></label>
 <button class="btn primary" type="submit">Make key</button></form></div>
 ${rows ? `<div class="scroll"><table><thead><tr><th>Key</th><th>Person</th><th>Can</th><th>Made</th><th>Last used</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : ''}</div>`;
 }

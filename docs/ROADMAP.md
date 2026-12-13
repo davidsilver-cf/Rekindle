@@ -80,7 +80,9 @@ Bill time at cost plus a markup, sold as an add-on to billing back time at cost.
 
 ### Logging time from Ember
 
-**Status:** the MCP connector is built (see Built). Next: connect Ember's custom connector to `/mcp` and try it with a time key; if Ember needs OAuth rather than a key, add OAuth.
+**Status:** built. Ember's custom connector sends one workspace-wide static bearer token, so Ember uses a **Shared connector** key: anyone can log anyone's time, always naming whose, hours only, marked "Logged via Ember". Next: try it in a live Ember workspace.
+
+**Open question:** if Ember ever passes the signed-in user to connectors, Rekindle could check who's asking (e.g. only EAs log for others).
 
 ## Asks of Campfire
 

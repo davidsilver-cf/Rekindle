@@ -19,7 +19,8 @@ const ENTRY_PROPS = {
   hours: { type: 'number', description: 'Hours worked, up to two decimals (e.g. 1.25).' },
   deal: { type: 'string', description: 'The deal name, as list_deals gives it.' },
   description: { type: 'string', description: 'What the work was; it appears on the invoice.' },
-  employee_email: { type: 'string', description: 'Whose time this is. Leave it out to log your own. Only admin keys can log time for someone else.' },
+  employee_email: { type: 'string', description: "Whose time this is (their work email). With a personal key, leave it out to log your own. With a shared connector key it's required: ask the person whose time it is if you don't know." },
+  employee_name: { type: 'string', description: "Whose time this is, by name, if you don't have their email." },
   external_id: { type: 'string', description: "Optional: the entry's ID in another system, so it's never logged twice." },
   tags: { type: 'object', additionalProperties: { type: 'string' }, description: 'Optional tags by tag group name, e.g. {"Class": "Private Equity"}.' },
 };
@@ -35,13 +36,13 @@ export const TOOLS = [
   {
     name: 'list_time',
     title: 'List time',
-    description: 'List time entries: what is waiting to be posted, in billback, or billed. With a time key, only your own entries and hours; admin keys see everyone, with costs.',
+    description: 'List time entries: what is waiting to be posted, in billback, or billed. A personal time key sees only its own hours; a shared connector key sees everyone\'s hours; admin keys also see costs.',
     inputSchema: { type: 'object', properties: {
       status: { type: 'string', enum: ['open', 'imported', 'posted', 'billed', 'expensed', 'all'], description: 'open (default) = waiting to post or in billback.' },
       from: { type: 'string', description: 'First work date, YYYY-MM-DD.' },
       to: { type: 'string', description: 'Last work date, YYYY-MM-DD.' },
       deal: { type: 'string' },
-      employee_email: { type: 'string', description: 'Admin keys only: one person.' },
+      employee_email: { type: 'string', description: 'One person (shared and admin keys).' },
     } },
     annotations: { readOnlyHint: true, openWorldHint: false },
   },
@@ -81,11 +82,14 @@ async function callTool(name, args, caller, deps) {
 
   if (name === 'log_time') {
     const list = Array.isArray(a.entries) && a.entries.length ? a.entries : [a];
+    const shared = caller.scope === 'shared';
     const rows = [];
     for (const e of list) {
       const who = String(e.employee_email || '').trim().toLowerCase();
-      if (!admin && who && who !== caller.email.toLowerCase()) return fail(`This key logs time for ${caller.email} only. Ask an admin to log time for ${who}.`);
-      const row = { ...e, employee_email: who || (caller.email.includes('@') ? caller.email : '') };
+      if (caller.scope === 'time' && who && who !== caller.email.toLowerCase()) return fail(`This key logs time for ${caller.email} only. Ask an admin to log time for ${who}.`);
+      // A shared key is used by many people: it never assumes whose time it is.
+      if (shared && !who && !String(e.employee_name || '').trim()) return fail('Say whose time this is: give employee_email (or employee_name). This connector is shared, so it never assumes it is yours.');
+      const row = { ...e, employee_email: who || (shared ? '' : caller.email.includes('@') ? caller.email : '') };
       delete row.tags;
       for (const [g, t] of Object.entries(e.tags && typeof e.tags === 'object' ? e.tags : {})) row[g] = t;
       rows.push(row);
@@ -93,7 +97,8 @@ async function callTool(name, args, caller, deps) {
     const config = await deps.config();
     const result = planTimeImport(rows, { config, employees: await deps.employees(config), existingKeys: await deps.store.timeKeys(), source: 'mcp', tagGroups: await deps.tagGroups(config) });
     if (result.errors.length) return fail(`Nothing was saved:\n${result.errors.join('\n')}`);
-    const saved = result.entries.length ? await deps.store.addTimeEntries(result.entries, caller.email, { via: 'mcp', key: caller.keyId, rows: result.entries.length }) : 0;
+    const actor = shared ? `via ${caller.name}` : caller.email;
+    const saved = result.entries.length ? await deps.store.addTimeEntries(result.entries, actor, { via: 'mcp', key: caller.keyId, keyName: caller.name, scope: caller.scope, rows: result.entries.length }) : 0;
     const hours = result.entries.reduce((t, e) => t + e.hours, 0);
     const lines = result.entries.map((e) => `${e.date} · ${e.employeeName} · ${fmtHours(e.hours)} · ${e.dealsTagName}${admin ? ` · ${usd(e.costCents)} at cost` : ''}`);
     const text = [
@@ -110,7 +115,7 @@ async function callTool(name, args, caller, deps) {
     const want = status === 'all' ? null : status === 'open' ? ['imported', 'posted'] : [status];
     let rows = await deps.store.listTimeEntries({ status: want, limit: 5000 });
     const me = caller.email.toLowerCase();
-    const person = admin ? String(a.employee_email || '').toLowerCase() : me;
+    const person = caller.scope === 'time' ? me : String(a.employee_email || '').toLowerCase();
     if (person) rows = rows.filter((e) => String(e.employee_email || '').toLowerCase() === person);
     if (a.from) rows = rows.filter((e) => e.entry_date >= a.from);
     if (a.to) rows = rows.filter((e) => e.entry_date <= a.to);

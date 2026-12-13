@@ -278,7 +278,7 @@ CREATE TABLE IF NOT EXISTS api_keys (
   id            bigserial PRIMARY KEY,
   name          text NOT NULL,
   email         text NOT NULL,
-  scope         text NOT NULL CHECK (scope IN ('time', 'admin')),
+  scope         text NOT NULL,
   key_hash      text NOT NULL UNIQUE,
   prefix        text NOT NULL,
   created_by    text NOT NULL,
@@ -286,3 +286,9 @@ CREATE TABLE IF NOT EXISTS api_keys (
   last_used_at  timestamptz,
   revoked_at    timestamptz
 );
+-- time: own time; shared: a connector many people share (Ember), anyone's
+-- time, hours only; admin: everything.
+DO $$ BEGIN
+  ALTER TABLE api_keys DROP CONSTRAINT IF EXISTS api_keys_scope_check;
+  ALTER TABLE api_keys ADD CONSTRAINT api_keys_scope_check CHECK (scope IN ('time', 'shared', 'admin'));
+END $$;

@@ -1014,7 +1014,7 @@ async function handle(req, res) {
     const source = String((Array.isArray(body) ? null : body?.source) || 'api').replace(/[^\w.-]/g, '').slice(0, 40) || 'api';
     const config = await loadConfig();
     // A time key logs its owner's time only.
-    if (caller.scope !== 'admin' && Array.isArray(list)) {
+    if (caller.scope === 'time' && Array.isArray(list)) {
       const other = list.find((e) => e?.employee_email && String(e.employee_email).toLowerCase() !== caller.email.toLowerCase());
       if (other) return send(res, 403, { error: `This key logs time for ${caller.email} only.` }, 'application/json');
       for (const e of list) if (e && typeof e === 'object') { e.employee_email = caller.email; delete e.employee_name; }
@@ -1023,10 +1023,10 @@ async function handle(req, res) {
     try { employees = await loadEmployees(config); } catch (err) { return send(res, 502, { error: `Couldn't read employees (vendors) from Campfire: ${err.message}` }, 'application/json'); }
     const result = planTimeImport(Array.isArray(list) ? list : [], { config, employees, existingKeys: await store.timeKeys(), source, tagGroups: await loadTimeTagGroups(config) });
     if (result.errors.length) return send(res, 400, { saved: 0, errors: result.errors, warnings: result.warnings }, 'application/json');
-    const actor = caller.email;
+    const actor = caller.scope === 'shared' ? `via ${caller.name}` : caller.email;
     const added = result.entries.length ? await store.addTimeEntries(result.entries, actor, { via: 'api', source, key: caller.keyId, rows: result.entries.length }) : 0;
     console.log(JSON.stringify({ event: 'time_imported', via: 'api', source, added, duplicates: result.duplicates }));
-    return send(res, 200, { saved: added, skippedAlreadyImported: result.duplicates, warnings: result.warnings, costCents: result.entries.reduce((t, e) => t + e.costCents, 0) }, 'application/json');
+    return send(res, 200, { saved: added, skippedAlreadyImported: result.duplicates, warnings: result.warnings, ...(caller.scope === 'admin' ? { costCents: result.entries.reduce((t, e) => t + e.costCents, 0) } : {}) }, 'application/json');
   }
 
   if (url.pathname === '/time' || url.pathname.startsWith('/time/')) {

@@ -181,3 +181,30 @@ test('revoked keys stop working; the time API takes personal keys too', async ()
   assert.equal((await rpc(key, 'ping')).status, 401);
   assert.equal((await send({ entries: [] })).status, 401);
 });
+
+test('a shared connector key (Ember) logs anyone\'s time, always told whose, hours only', async () => {
+  const key = await makeKey('Ember', 'david@campfire.ai', 'shared');
+  const tools = (await rpc(key, 'tools/list')).body.result.tools.map((t) => t.name);
+  assert.deepEqual(tools, ['log_time', 'list_time', 'list_deals']);
+  const nobody = await call(key, 'log_time', { entry_date: '2026-12-12', hours: 1, deal: 'Fund I' });
+  assert.equal(nobody.isError, true);
+  assert.match(nobody.content[0].text, /Say whose time this is/);
+  // An EA logs for two people.
+  const r = await call(key, 'log_time', { entries: [
+    { entry_date: '2026-12-12', hours: 1.5, deal: 'Fund I', employee_email: 'jsmith@examplecapital.com', description: 'EA logged A' },
+    { entry_date: '2026-12-12', hours: 2, deal: 'Deal XYZ', employee_name: 'Aisha Khan', description: 'EA logged C' },
+  ] });
+  assert.ok(!r.isError, r.content[0].text);
+  assert.match(r.content[0].text, /Saved 2 time entries/);
+  assert.doesNotMatch(r.content[0].text, /\$/); // hours only
+  const list = await call(key, 'list_time', { employee_email: 'akhan@examplecapital.com' });
+  assert.match(list.content[0].text, /Aisha Khan · 2 hrs · Deal XYZ · waiting to post · EA logged C/);
+  assert.doesNotMatch(list.content[0].text, /\$/);
+  assert.equal((await call(key, 'unbilled_by_deal', {})).isError, true);
+  // The Time screen says who it's for and that it came via Ember.
+  assert.match(await (await get('/time')).text(), /Aisha Khan<div class="small muted">akhan@examplecapital.com<\/div><div class="small muted">Logged via Ember<\/div>/);
+  // The time API: same rules, no costs back.
+  const api = await (await fetch(`${base}/api/time`, { method: 'POST', headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ entries: [{ entry_date: '2026-12-12', hours: 1, deal: 'Fund I', employee_email: 'akhan@examplecapital.com' }] }) })).json();
+  assert.equal(api.saved, 1);
+  assert.equal(api.costCents, undefined);
+});

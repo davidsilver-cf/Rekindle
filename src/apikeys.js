@@ -1,12 +1,14 @@
 // Personal API keys, for the time API (POST /api/time) and the MCP connector
 // (/mcp). Each key belongs to one person, so what it logs is theirs:
-//   time   log your own time, see your own entries (hours only)
-//   admin  log anyone's time, see costs and unbilled amounts
+//   time    log your own time, see your own entries (hours only)
+//   shared  one key many people share (Ember's workspace-wide connector):
+//           log anyone's time, naming them every time; hours only
+//   admin   log anyone's time, see costs and unbilled amounts
 // Only a SHA-256 of the key is stored; it's shown once, when made, and can be
 // revoked on Settings. REKINDLE_ADMIN_TOKEN still works as an admin key.
 import { randomBytes, createHash, timingSafeEqual } from 'node:crypto';
 
-export const SCOPES = ['time', 'admin'];
+export const SCOPES = ['time', 'shared', 'admin'];
 export const hashKey = (key) => createHash('sha256').update(String(key)).digest('hex');
 export function newKey() {
   const key = `rk_${randomBytes(24).toString('base64url')}`;
