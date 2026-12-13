@@ -260,3 +260,29 @@ CREATE INDEX IF NOT EXISTS time_entries_run_idx ON time_entries (time_run_id);
 -- Other tags a time entry carries (Class, Location, ... one import column per
 -- tag group): [{ id, group, name }], put on its journal entry and invoice lines.
 ALTER TABLE time_entries ADD COLUMN IF NOT EXISTS tags jsonb NOT NULL DEFAULT '[]'::jsonb;
+
+-- Workspace settings kept per customer (tag group and tag IDs, accounts, the
+-- invoice product, time billing), edited on Settings. They win over Render
+-- variables and config/rekindle.json, so a new customer needs no repo edits.
+CREATE TABLE IF NOT EXISTS app_settings (
+  key         text PRIMARY KEY,
+  value       jsonb NOT NULL,
+  updated_by  text NOT NULL,
+  updated_at  timestamptz NOT NULL DEFAULT now()
+);
+
+-- Personal API keys, for the time API and the MCP connector. Only a hash is
+-- kept; the key is shown once. scope: time (log and see your own time) or
+-- admin (anyone's time, unbilled amounts, cost rates).
+CREATE TABLE IF NOT EXISTS api_keys (
+  id            bigserial PRIMARY KEY,
+  name          text NOT NULL,
+  email         text NOT NULL,
+  scope         text NOT NULL CHECK (scope IN ('time', 'admin')),
+  key_hash      text NOT NULL UNIQUE,
+  prefix        text NOT NULL,
+  created_by    text NOT NULL,
+  created_at    timestamptz NOT NULL DEFAULT now(),
+  last_used_at  timestamptz,
+  revoked_at    timestamptz
+);

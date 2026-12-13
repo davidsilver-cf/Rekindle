@@ -126,6 +126,9 @@ export function memoryStore() {
   const reclassRuns = [];
   const reclassItems = [];
   let reclassSeq = 0;
+  const appSettings = new Map();
+  const apiKeys = [];
+  let keySeq = 0;
   const timeEntries = [];
   const timeRuns = [];
   let timeSeq = 0;
@@ -243,6 +246,17 @@ export function memoryStore() {
       log.push({ at: new Date(), actor_email: actor, action: 'delete_allocation', detail: { id: a.id, name: a.name } });
       return true;
     },
+    // ---- Workspace settings and API keys
+    async getSettings() { return JSON.parse(JSON.stringify(Object.fromEntries(appSettings))); },
+    async saveSettings(patch, actor) {
+      for (const [k, v] of Object.entries(patch)) { if (v === null || v === undefined) appSettings.delete(k); else appSettings.set(k, JSON.parse(JSON.stringify(v))); }
+      log.push({ at: new Date(), actor_email: actor, action: 'settings', detail: patch });
+    },
+    async createApiKey(k) { const row = { id: ++keySeq, ...k, created_at: new Date().toISOString(), last_used_at: null, revoked_at: null }; apiKeys.push(row); return row.id; },
+    async listApiKeys() { return apiKeys.slice().reverse().map(({ key_hash, ...k }) => ({ ...k })); },
+    async findApiKey(hash) { const k = apiKeys.find((x) => x.key_hash === hash && !x.revoked_at); return k ? { ...k } : null; },
+    async touchApiKey(id) { const k = apiKeys.find((x) => x.id === Number(id)); if (k) k.last_used_at = new Date().toISOString(); },
+    async revokeApiKey(id, actor) { const k = apiKeys.find((x) => x.id === Number(id)); if (k && !k.revoked_at) k.revoked_at = new Date().toISOString(); log.push({ at: new Date(), actor_email: actor, action: 'api_key_revoke', detail: { id: Number(id) } }); },
     // ---- Time entries (billing back time)
     async timeKeys() { return new Set(timeEntries.map((e) => e.entry_key)); },
     async addTimeEntries(entries, actor, summary = {}) {
@@ -393,6 +407,20 @@ export async function postgresStore(connectionString) {
     async reclassRunItems(id) { return (await q(SQL.reclassItems, [id])).rows.map((r) => ({ line_id: Number(r.line_id), bill_id: Number(r.bill_id), cents: Number(r.cents) })); },
     async reclassedLines() { return new Set((await q(SQL.reclassedLines)).rows.map((r) => Number(r.line_id))); },
     async reclassForLines(lineIds) { return (await q(SQL.reclassForLines, [lineIds])).rows.map((r) => ({ ...r, line_id: Number(r.line_id), run_id: Number(r.run_id), campfire_je_id: r.campfire_je_id ? Number(r.campfire_je_id) : null })); },
+    // ---- Workspace settings and API keys
+    async getSettings() { return Object.fromEntries((await q('SELECT key, value FROM app_settings')).rows.map((r) => [r.key, r.value])); },
+    async saveSettings(patch, actor) {
+      for (const [k, v] of Object.entries(patch)) {
+        if (v === null || v === undefined) await q('DELETE FROM app_settings WHERE key = $1', [k]);
+        else await q(`INSERT INTO app_settings (key, value, updated_by) VALUES ($1, $2, $3) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_by = EXCLUDED.updated_by, updated_at = now()`, [k, JSON.stringify(v), actor]);
+      }
+      await q(SQL.audit, [actor, 'settings', JSON.stringify(patch)]);
+    },
+    async createApiKey(k) { return Number((await q('INSERT INTO api_keys (name, email, scope, key_hash, prefix, created_by) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id', [k.name, k.email, k.scope, k.key_hash, k.prefix, k.created_by])).rows[0].id); },
+    async listApiKeys() { return (await q('SELECT id, name, email, scope, prefix, created_by, created_at, last_used_at, revoked_at FROM api_keys ORDER BY id DESC')).rows.map((r) => ({ ...r, id: Number(r.id) })); },
+    async findApiKey(hash) { const r = (await q('SELECT id, name, email, scope, prefix FROM api_keys WHERE key_hash = $1 AND revoked_at IS NULL', [hash])).rows[0]; return r ? { ...r, id: Number(r.id) } : null; },
+    async touchApiKey(id) { await q('UPDATE api_keys SET last_used_at = now() WHERE id = $1', [id]); },
+    async revokeApiKey(id, actor) { await q('UPDATE api_keys SET revoked_at = now() WHERE id = $1 AND revoked_at IS NULL', [id]); await q(SQL.audit, [actor, 'api_key_revoke', JSON.stringify({ id: Number(id) })]); },
     // ---- Time entries (billing back time)
     async timeKeys() { return new Set((await q(SQL.timeKeys)).rows.map((r) => r.entry_key)); },
     async addTimeEntries(entries, actor, summary = {}) {

@@ -36,13 +36,14 @@ export function invoiceLineTags(sourceTags, customerTagId, config) {
   return [...new Set(ids)];
 }
 
-const productId = (config) => Number(process.env.REKINDLE_INVOICE_PRODUCT_ID || config.invoice?.productId) || null;
+// Saved on Settings → Workspace setup first, then Render, then config/rekindle.json.
+export const productId = (config) => Number(config.saved?.['invoice.productId'] ?? (process.env.REKINDLE_INVOICE_PRODUCT_ID || config.invoice?.productId)) || null;
 
 // Everything needed to create one customer's invoice, or the reasons it can't be.
 export function prepareInvoice({ customer, plan, config, date = todayET(), ref, paymentInfo = null }) {
   const problems = [];
   const product = productId(config);
-  if (!product) problems.push('No invoice product is set (REKINDLE_INVOICE_PRODUCT_ID). Use the number of the Campfire product whose Invoice Credit Account is 13190 Unbilled Receivable.');
+  if (!product) problems.push('No invoice product is set (Settings → Workspace setup). Use the number of the Campfire product whose Invoice Credit Account is 13190 Unbilled Receivable.');
   const clientId = customer.customer.customerId;
   if (!clientId) problems.push(`"${customer.customer.name}" isn't linked to a Campfire customer. Link its Billback Customer tag to the customer in Campfire.`);
 

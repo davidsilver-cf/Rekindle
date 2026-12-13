@@ -25,10 +25,13 @@ import { formatPlan } from './report.js';
 import { verifySignature } from './webhook.js';
 import { loadConfig, writeEnabled, demoMode } from './config.js';
 import { validateSetup, validateOwners } from './setup.js';
-import { queuePage, dealsPage, approvalsPage, invoicesPage, confirmInvoicesPage, loginPage, readFilters, settingsPage, panelPage, linkPage, reclassPage, confirmReclassPage, newDealPage, allocationsPage, deleteDealPage, importPage, timePage, timeImportPage, confirmTimePostPage } from './ui.js';
+import { apiKeyCreatedPage, queuePage, dealsPage, approvalsPage, invoicesPage, confirmInvoicesPage, loginPage, readFilters, settingsPage, panelPage, linkPage, reclassPage, confirmReclassPage, newDealPage, allocationsPage, deleteDealPage, importPage, timePage, timeImportPage, confirmTimePostPage } from './ui.js';
 import { planImport, templateCsv, readUpload, looksLikeExcel, resolveCreated } from './import.js';
 import { planTimeImport, timeTemplateCsv, importTagGroups, timeBills, timeSettings, settingsProblems, startTimePost, prepareTimePost } from './time.js';
-import { listEmployees, listTagGroups } from './campfire.js';
+import { listEmployees, listTagGroups, listAccounts } from './campfire.js';
+import { callerFor, keyFrom, newKey, SCOPES } from './apikeys.js';
+import { handleMessage } from './mcp.js';
+import { FIELDS, setupCheck, findInCampfire, readSettingsForm, SETTINGS_KEY } from './workspace.js';
 import { SESSION_COOKIE, makeSession, readSession, sessionCookie, cookieValue, isAdmin, allowedToSignIn, allowedWorkspace, linkedEmail, LINK_COOKIE, makeLinkToken, readLinkToken, isUnlinkedCampfireUser, setSettingsAdmins, envAdmins } from './session.js';
 import { googleConfigured, startLogin, finishLogin } from './google.js';
 import { oauthConfigured, startAuth, finishAuth, verifyContext, revoke, discovery } from './campfire-oauth.js';
@@ -37,7 +40,7 @@ import { getStore, StoreError, ShareTakenError } from './store.js';
 
 const campfireApi = { createInvoice, uploadFile, getBill, updateBill, getInvoice, updateInvoice, createJournalEntry, entityInvoiceMessage, entityLogo, fetchLogo };
 import { dealGroups, withStatus, canDecide, customerReady } from './approvals.js';
-import { startInvoice, advanceRun, prepareInvoice, retagRun, paymentInfoFor, logoFor, rebuildPdf, todayET } from './invoicing.js';
+import { startInvoice, advanceRun, prepareInvoice, retagRun, paymentInfoFor, logoFor, rebuildPdf, todayET, productId } from './invoicing.js';
 import { buildInvoicePdf, invoiceFilename } from './invoice-pdf.js';
 
 const STATIC = {
@@ -247,8 +250,8 @@ async function screenContext(user) {
     approvers,
     readiness,
     runs,
-    productMissing: !(Number(process.env.REKINDLE_INVOICE_PRODUCT_ID || config.invoice?.productId) > 0),
-    productValue: (process.env.REKINDLE_INVOICE_PRODUCT_ID || '').trim(),
+    productMissing: !(productId(config) > 0),
+    productValue: config.saved?.['invoice.productId'] != null ? String(config.saved['invoice.productId']) : (process.env.REKINDLE_INVOICE_PRODUCT_ID || '').trim(),
     user,
     admin: isAdmin(user),
     storeKind: store.kind,
@@ -480,7 +483,8 @@ async function handle(req, res) {
 
   // Server-to-server and token calls carry no cookie; everything else must come from Rekindle's own pages.
   const tokenCall = url.searchParams.has('token') || /^Bearer\s/i.test(req.headers.authorization || '');
-  if (url.pathname !== '/webhooks/campfire' && !tokenCall && crossSitePost(req)) {
+  const keyCall = url.pathname === '/mcp' || url.pathname.startsWith('/mcp/');
+  if (url.pathname !== '/webhooks/campfire' && !tokenCall && !keyCall && crossSitePost(req)) {
     console.log(JSON.stringify({ event: 'cross_site_post_refused', path: url.pathname, origin: req.headers.origin || null }));
     return send(res, 403, 'Refused: this form was sent from another site.');
   }
@@ -739,7 +743,13 @@ async function handle(req, res) {
       : s.get('admin') === 'added' ? { ok: true, text: 'Admin added. They have admin rights the next time they load a page.' }
       : s.get('admin') === 'removed' ? { ok: true, text: 'Admin removed.' }
       : s.get('admin') === 'self' ? { ok: false, text: "You can't remove yourself. Ask another admin." }
-      : s.get('admin') === 'bad' ? { ok: false, text: "That isn't an email address." } : null;
+      : s.get('admin') === 'bad' ? { ok: false, text: "That isn't an email address." }
+      : s.get('workspace') === 'saved' ? { ok: true, text: 'Workspace setup saved. Every screen uses it from now on.' }
+      : s.get('workspace') === 'found' ? { ok: !s.get('missing'), text: `Found ${s.get('n') || 0} setting${s.get('n') === '1' ? '' : 's'} in Campfire and saved them.${s.get('missing') ? ` Not found: ${s.get('missing')}. Create ${s.get('missing').includes(',') ? 'them' : 'it'} in Campfire and press Find again, or enter the ID below.` : ''}` }
+      : s.get('workspace') === 'bad' ? { ok: false, text: s.get('why') || 'Check the values.' }
+      : s.get('workspace') === 'demo' ? { ok: false, text: 'Connect Campfire first; demo mode has nothing to find.' }
+      : s.get('key') === 'revoked' ? { ok: true, text: 'API key revoked. Anything using it stops working now.' }
+      : s.get('key') === 'bad' ? { ok: false, text: s.get('why') || 'Check the values.' } : null;
     const links = isAdmin(user) ? await (await getStore()).listUserLinks().catch(() => []) : [];
     const admins = isAdmin(user) ? { settings: await (await getStore()).listAdmins().catch(() => []), env: envAdmins() } : null;
     let reclassSetup = null;
@@ -758,7 +768,9 @@ async function handle(req, res) {
       const suggestions = new Map(accounts ? categories.map((c) => [Number(c.id), matchAccount(c, accounts)]).filter(([, a]) => a) : []);
       reclassSetup = { categories, accounts, accountsError, suggestions, saved: await (await getStore()).getReclassAccounts().catch(() => new Map()) };
     }
-    return html(res, settingsPage({ ...ctx, embed, theme: res.rekindleTheme, path: '/settings', linkUrl: linkUrlFor(user, req), links, admins, reclassSetup, settings: {
+    const workspace = isAdmin(user) ? { check: setupCheck(ctx.config?.tagGroups ? ctx.config : await loadConfig().catch(() => ({}))) } : null;
+    const apiKeys = isAdmin(user) ? await (await getStore()).listApiKeys().catch(() => []) : [];
+    return html(res, settingsPage({ ...ctx, embed, theme: res.rekindleTheme, path: '/settings', linkUrl: linkUrlFor(user, req), links, admins, reclassSetup, workspace, apiKeys, mcpUrl: `${req.headers['x-forwarded-proto'] || 'http'}://${req.headers.host}/mcp`, settings: {
       appConfigured: oauthConfigured(),
       apiKey: Boolean(process.env.CAMPFIRE_API_KEY),
       scopesWanted: process.env.CAMPFIRE_OAUTH_SCOPES || '',
@@ -957,6 +969,30 @@ async function handle(req, res) {
     return redirect(res, `/invoices?retried=${after.status}`);
   }
 
+  // ---- MCP connector (mcp.js): Streamable HTTP, answered as plain JSON.
+  //   POST /mcp         Authorization: Bearer <API key>
+  //   POST /mcp/<key>   for connectors that only take a URL
+  if (keyCall) {
+    if (req.method !== 'POST') return send(res, 405, { error: 'Rekindle answers MCP requests by POST only (no event stream).' }, 'application/json', { Allow: 'POST' });
+    const store = await getStore();
+    const caller = await callerFor(keyFrom(req, url), store);
+    if (!caller) return send(res, 401, { jsonrpc: '2.0', id: null, error: { code: -32001, message: 'Unknown or revoked Rekindle API key. Make one on Settings → API keys.' } }, 'application/json', { 'WWW-Authenticate': 'Bearer realm="rekindle"' });
+    let body;
+    try { body = JSON.parse(await readBody(req)); } catch { return send(res, 400, { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }, 'application/json'); }
+    const deps = {
+      store,
+      config: () => loadConfig(),
+      employees: (config) => loadEmployees(config),
+      tagGroups: (config) => loadTimeTagGroups(config),
+      plan: () => screenContext({ email: caller.email, name: caller.name }),
+      log: console.log,
+    };
+    const msgs = Array.isArray(body) ? body : [body];
+    const out = (await Promise.all(msgs.map((m) => handleMessage(m, caller, deps)))).filter(Boolean);
+    if (!out.length) { res.writeHead(202); return res.end(); }
+    return send(res, 200, Array.isArray(body) ? out : out[0], 'application/json', { 'Cache-Control': 'no-store' });
+  }
+
   // ---- Time: billing back time at cost (time.js)
   //   GET  /time                        time entries, post them, history
   //   GET  /time/import                 upload form
@@ -969,19 +1005,26 @@ async function handle(req, res) {
   //   POST /api/time                    JSON entries from any other source
   if (url.pathname === '/api/time') {
     if (req.method !== 'POST') return send(res, 405, { error: 'POST JSON: { "entries": [ { "entry_date", "employee_email", "employee_name", "hours", "deal", "description", "external_id" } ], "source": "..." }' }, 'application/json');
-    if (!machineOk(url, req)) return send(res, 401, { error: 'Send the access token as Authorization: Bearer <REKINDLE_ADMIN_TOKEN>.' }, 'application/json');
+    const store = await getStore();
+    const caller = isAdmin(user) ? { email: user.email, scope: 'admin', keyId: null } : await callerFor(keyFrom(req, url), store);
+    if (!caller) return send(res, 401, { error: 'Send a Rekindle API key (Settings → API keys) as Authorization: Bearer <key>.' }, 'application/json');
     let body;
     try { body = JSON.parse(await readBody(req)); } catch { return send(res, 400, { error: 'The body must be JSON.' }, 'application/json'); }
     const list = Array.isArray(body) ? body : body?.entries;
     const source = String((Array.isArray(body) ? null : body?.source) || 'api').replace(/[^\w.-]/g, '').slice(0, 40) || 'api';
     const config = await loadConfig();
-    const store = await getStore();
+    // A time key logs its owner's time only.
+    if (caller.scope !== 'admin' && Array.isArray(list)) {
+      const other = list.find((e) => e?.employee_email && String(e.employee_email).toLowerCase() !== caller.email.toLowerCase());
+      if (other) return send(res, 403, { error: `This key logs time for ${caller.email} only.` }, 'application/json');
+      for (const e of list) if (e && typeof e === 'object') { e.employee_email = caller.email; delete e.employee_name; }
+    }
     let employees;
     try { employees = await loadEmployees(config); } catch (err) { return send(res, 502, { error: `Couldn't read employees (vendors) from Campfire: ${err.message}` }, 'application/json'); }
     const result = planTimeImport(Array.isArray(list) ? list : [], { config, employees, existingKeys: await store.timeKeys(), source, tagGroups: await loadTimeTagGroups(config) });
     if (result.errors.length) return send(res, 400, { saved: 0, errors: result.errors, warnings: result.warnings }, 'application/json');
-    const actor = currentUser(req)?.email || `api:${source}`;
-    const added = result.entries.length ? await store.addTimeEntries(result.entries, actor, { via: 'api', source, rows: result.entries.length }) : 0;
+    const actor = caller.email;
+    const added = result.entries.length ? await store.addTimeEntries(result.entries, actor, { via: 'api', source, key: caller.keyId, rows: result.entries.length }) : 0;
     console.log(JSON.stringify({ event: 'time_imported', via: 'api', source, added, duplicates: result.duplicates }));
     return send(res, 200, { saved: added, skippedAlreadyImported: result.duplicates, warnings: result.warnings, costCents: result.entries.reduce((t, e) => t + e.costCents, 0) }, 'application/json');
   }
@@ -1138,6 +1181,57 @@ async function handle(req, res) {
     await store.audit(user.email, 'reclass_resolve', { ref: run.ref, outcome: 'found', campfireJeId: id });
     const after = await advanceReclass(run.id, { store, api: campfireApi, config, log: console.log });
     return redirect(res, `/reclass?retried=${after.status}`);
+  }
+
+  // ---- Settings → Workspace setup (workspace.js) and API keys (apikeys.js)
+  if (req.method === 'POST' && ['/settings/workspace', '/settings/workspace/find', '/settings/api-keys', '/settings/api-keys/revoke'].includes(url.pathname)) {
+    if (!user) return redirect(res, '/login');
+    if (!isAdmin(user)) return send(res, 403, 'Only admins can change workspace setup and API keys.');
+    const form = new URLSearchParams(await readBody(req));
+    const store = await getStore();
+    const savedNow = (await store.getSettings())[SETTINGS_KEY] || { values: {}, labels: {} };
+    if (url.pathname === '/settings/workspace') {
+      const { values, errors } = readSettingsForm(form);
+      if (errors.length) return redirect(res, `/settings?workspace=bad&why=${encodeURIComponent(errors.join(' '))}#workspace`);
+      const next = { values: { ...savedNow.values }, labels: { ...savedNow.labels } };
+      for (const [k, v] of Object.entries(values)) {
+        if (v === null) { delete next.values[k]; delete next.labels[k]; }
+        else { if (next.values[k] !== v) delete next.labels[k]; next.values[k] = v; }
+      }
+      await store.saveSettings({ [SETTINGS_KEY]: next }, user.email);
+      return redirect(res, '/settings?workspace=saved#workspace');
+    }
+    if (url.pathname === '/settings/workspace/find') {
+      if (demoMode()) return redirect(res, '/settings?workspace=demo#workspace');
+      const config = await loadConfig();
+      let found;
+      try {
+        const [tagGroups, accounts, bills] = await Promise.all([listTagGroups(), listAccounts().catch(() => []), listBills().catch(() => [])]);
+        found = await findInCampfire(config, { tagGroups, tagsIn: (g) => listTags(g), accounts, entities: bills.map((b) => b.entity) });
+      } catch (err) {
+        return redirect(res, `/settings?workspace=bad&why=${encodeURIComponent(`Couldn't read Campfire: ${err.message}`)}#workspace`);
+      }
+      // Found values fill only what isn't saved yet; anything an admin set stays.
+      const next = { values: { ...found.values, ...savedNow.values }, labels: { ...found.labels, ...savedNow.labels } };
+      await store.saveSettings({ [SETTINGS_KEY]: next }, user.email);
+      tagGroupCache = null;
+      return redirect(res, `/settings?workspace=found&n=${found.found.length}${found.notFound.length ? `&missing=${encodeURIComponent(found.notFound.join(', '))}` : ''}#workspace`);
+    }
+    if (url.pathname === '/settings/api-keys') {
+      const name = String(form.get('name') || '').trim().slice(0, 80);
+      const email = String(form.get('email') || '').trim().toLowerCase();
+      const scope = form.get('scope');
+      if (!name || !EMAIL_RE.test(email) || !SCOPES.includes(scope)) return redirect(res, `/settings?key=bad&why=${encodeURIComponent('Give the key a name, the email of the person it belongs to, and what it can do.')}#api-keys`);
+      const k = newKey();
+      const id = await store.createApiKey({ name, email, scope, key_hash: k.hash, prefix: k.prefix, created_by: user.email });
+      await store.audit(user.email, 'api_key_create', { id, name, email, scope });
+      const ctx = { ...(await screenContext(user)), embed, theme: res.rekindleTheme, path: '/settings', linkUrl: linkUrlFor(user, req) };
+      const base = `${req.headers['x-forwarded-proto'] || 'http'}://${req.headers.host}`;
+      res.setHeader('Cache-Control', 'no-store');
+      return html(res, apiKeyCreatedPage(ctx, { key: k.key, name, email, scope, base }));
+    }
+    await store.revokeApiKey(Number(form.get('id')), user.email);
+    return redirect(res, '/settings?key=revoked#api-keys');
   }
 
   // Settings → Reclass accounts: the expense account for each Recharge Category.

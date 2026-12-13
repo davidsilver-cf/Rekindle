@@ -29,15 +29,17 @@ const money = (cents) => Math.round(cents) / 100;
 
 // ---- Settings (config/rekindle.json "time", or Render environment variables)
 const envNum = (name) => (process.env[name] ? Number(process.env[name]) : null);
+// Saved on Settings → Workspace setup first, then Render, then config/rekindle.json.
 export function timeSettings(config) {
   const t = config.time || {};
+  const pick = (key, envName) => (config.saved?.[`time.${key}`] != null ? t[key] : envNum(envName) || t[key] || null);
   return {
     rateField: t.rateField || 'custom_field_hourly_cost_rate',
-    categoryTagId: envNum('REKINDLE_TIME_CATEGORY_TAG_ID') || t.rechargeCategoryTagId || null,
+    categoryTagId: pick('categoryTagId', 'REKINDLE_TIME_CATEGORY_TAG_ID') || t.rechargeCategoryTagId || null,
     categoryName: t.rechargeCategoryName || 'Professional Time',
-    recoveryAccountId: envNum('REKINDLE_TIME_RECOVERY_ACCOUNT_ID') || t.recoveryAccountId || null,
-    unbilledAccountId: envNum('REKINDLE_UNBILLED_ACCOUNT_ID') || t.unbilledAccountId || null,
-    entityId: envNum('REKINDLE_TIME_ENTITY_ID') || t.entityId || null,
+    recoveryAccountId: pick('recoveryAccountId', 'REKINDLE_TIME_RECOVERY_ACCOUNT_ID'),
+    unbilledAccountId: pick('unbilledAccountId', 'REKINDLE_UNBILLED_ACCOUNT_ID'),
+    entityId: pick('entityId', 'REKINDLE_TIME_ENTITY_ID'),
   };
 }
 
@@ -45,10 +47,10 @@ export function timeSettings(config) {
 export function settingsProblems(config) {
   const s = timeSettings(config);
   const p = [];
-  if (!s.recoveryAccountId) p.push('No time recovery account (the contra account under salaries that posting time credits). Set REKINDLE_TIME_RECOVERY_ACCOUNT_ID on Render, or time.recoveryAccountId in config/rekindle.json.');
-  if (!s.unbilledAccountId) p.push("No unbilled receivable account ID (13190's Campfire ID). Set REKINDLE_UNBILLED_ACCOUNT_ID, or time.unbilledAccountId.");
-  if (!s.entityId) p.push('No entity for time journal entries. Set REKINDLE_TIME_ENTITY_ID, or time.entityId.');
-  if (!s.categoryTagId) p.push(`No Recharge Category tag for time. Create "${s.categoryName}" in the Recharge Category tag group and set REKINDLE_TIME_CATEGORY_TAG_ID, or time.rechargeCategoryTagId.`);
+  if (!s.recoveryAccountId) p.push('No time recovery account (the contra account under salaries that posting time credits). Set it on Settings → Workspace setup.');
+  if (!s.unbilledAccountId) p.push("No unbilled receivable account ID (13190's Campfire ID). Set it on Settings → Workspace setup (Find in Campfire fills it).");
+  if (!s.entityId) p.push('No entity for time journal entries. Set it on Settings → Workspace setup.');
+  if (!s.categoryTagId) p.push(`No Recharge Category tag for time. Create "${s.categoryName}" in the Recharge Category tag group then use Find in Campfire on Settings → Workspace setup.`);
   return p;
 }
 

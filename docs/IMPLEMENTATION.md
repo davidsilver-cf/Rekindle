@@ -70,7 +70,28 @@ Also confirm two decisions with the controller:
 
 ## Step 1 — Configure Campfire
 
-Set up the account, tags, field and product Rekindle reads, then note each one's ID for Step 2.
+Set up the account, tags, fields and product Rekindle reads. You don't need to note their IDs: once Rekindle is connected (Step 3), **Settings → Workspace setup → Find in Campfire** finds them by name. Use these names exactly, or enter the IDs there by hand.
+
+**Everything Rekindle needs in Campfire**
+
+| Kind | Name | Needed for | Notes |
+| --- | --- | --- | --- |
+| Account | 13190 Unbilled Receivable | Everything | Reimbursable bill lines are coded to it |
+| Tag group | **Deals** | Everything | One tag per deal |
+| Tag group | **Billback Status** | Everything | Tags: Pending, Allocated Pending Invoice, Billed, To be expensed, Expensed (also Bill Back, Allocated, Historical, Reserved, Transferred if the firm uses them) |
+| Tag group | **Billback Customer** | Everything | One tag per party invoiced, linked to its Campfire customer |
+| Tag group | **Recharge Category** | Everything | Legal, Travel, Diligence, …; plus **Professional Time** if billing back time |
+| Tag group | **Billing Group** | Optional | Invoice one group of deals at a time |
+| Custom field | **Default Billing Type** on bill lines (`defaultbillingtype`) | Everything | Single select: Deal, Fund, Allocation, Expense |
+| Custom field | **Expensed** on customers (`expensed`) | Optional | Checkbox: reclass this customer's shares instead of invoicing |
+| Product | **Reimbursable Item** | Invoices | Invoice Credit Account = 13190; Recognize Revenue and MRR item unticked |
+| Accounts | An expense account per Recharge Category | Reclass | Where costs not billed back go |
+| Entity | Invoice Message | Optional | Payment instructions on the PDF |
+| Custom field | **Hourly Cost Rate** on vendors (`hourly_cost_rate`) | Time | Number: each employee's loaded hourly cost |
+| Vendors | One per employee, with their email | Time | The vendor used for reimbursements is fine |
+| Account | A time recovery account, e.g. 6090 Salary Recoveries | Time | Contra account under salaries; name it with "Recover" and Find in Campfire picks it |
+
+The steps below set these up in order.
 
 1. **Account.** Confirm the unbilled receivable account exists (number 13190 by default). Reimbursable bill lines must be coded to it.
 2. **Tag groups.** Create these tag groups (Settings → Tags), or reuse the customer's own names:
@@ -94,7 +115,7 @@ Set up the account, tags, field and product Rekindle reads, then note each one's
    - A **time recovery account**: a contra-expense account under salaries, for example 6090 Salary Recoveries. Posting time credits it. Note its ID, and the ID of 13190.
 8. **AP process.** Make sure AP codes reimbursable lines to 13190 with a Deals tag, a Recharge Category, and Billback Status = Pending.
 
-Update `config/rekindle.json` in the repo with the customer's tag group IDs, Billback Status tag IDs, account number and invoice branding. To find the IDs, ask Claude to read them through the Campfire connector.
+The IDs go into Rekindle on **Settings → Workspace setup** after Step 3, not into the repo. Invoice branding (from name, address, terms, accent color) is still in `config/rekindle.json` for now.
 
 ## Step 2 — Deploy Rekindle on Render
 
@@ -106,13 +127,11 @@ Render runs Rekindle from the GitHub repo; the `render.yaml` blueprint sets up t
 
    | Variable | Set to |
    | --- | --- |
-   | `REKINDLE_INVOICE_PRODUCT_ID` | the Reimbursable Item product's number |
+   | `REKINDLE_INVOICE_PRODUCT_ID` | optional: the Reimbursable Item product's number (or set it on Settings → Workspace setup, which wins) |
    | `REKINDLE_ADMINS` | admin emails, comma-separated |
    | `REKINDLE_ALLOWED_DOMAIN` | the firm's email domain |
    | `REKINDLE_WRITE` | leave unset (off) until Step 4 |
    | `CAMPFIRE_API_KEY` | optional fallback; see Step 3 |
-   | `REKINDLE_TIME_RECOVERY_ACCOUNT_ID`, `REKINDLE_TIME_CATEGORY_TAG_ID` | if billing back time: the recovery account's ID and the Professional Time tag's ID |
-   | `REKINDLE_UNBILLED_ACCOUNT_ID`, `REKINDLE_TIME_ENTITY_ID` | if billing back time: 13190's ID and the entity that books time (defaults in `config/rekindle.json`) |
 4. **Check it.** Open `https://<service>.onrender.com/health`. Expect `"ok": true`, `"database": true` and `"write": false`.
 
 Never paste keys, secrets or the database URL into chat, email or the repo. They go only into Render's Environment tab.
@@ -182,7 +201,13 @@ Add these on the app. Space the **Order** values by 10 so they appear in workflo
 
 Inside Campfire, Rekindle uses Campfire's colors, follows light or dark (with a Light · Dark · Auto switch), and hides its own page titles because Campfire shows them.
 
-### 3f. Webhook
+### 3f. Workspace setup
+
+In Rekindle, **Settings → Workspace setup → Find in Campfire**. Rekindle finds every tag group, Billback Status tag, the Professional Time tag, 13190's ID, the time recovery account (an account named "…Recover…") and the entity (from open bills) by name, and saves them. Anything it can't find is listed; create it in Campfire and press Find again, or type the ID in and **Save**. Values saved here win over Render variables and the starter file, and the card shows where each one comes from. Enter the **invoice product number** here too. When the card says **Everything Rekindle needs is set**, move on.
+
+Rekindle can't check the custom fields themselves (Billing Type on bill lines, Expensed on customers, Hourly Cost Rate on vendors) or the product's credit account; the card reminds you.
+
+### 3g. Webhook
 
 In Campfire, **Settings → Developer → Webhooks → New Webhook**: URL `https://<host>/webhooks/campfire`, topics **Bill.created** and **Bill.updated**. Put its signing token in Render as `CAMPFIRE_WEBHOOK_SECRET`. From then on, lines are stamped as soon as a bill is saved.
 
@@ -208,7 +233,11 @@ Run one real bill end to end with writing switched on before handing over; it ca
 
 **Billing back time.** On **Time**, admins press **Import time**. **Download template** gives the columns: **entry_date**, **employee_email** (or **employee_name**), **hours**, **deal**, **description**, optional **external_id** (the entry's ID in the tool it came from), and one optional column per tag group in the workspace (Class, Location, …; not Deals, Billback Status, Billback Customer, Recharge Category or Billing Group, which Rekindle sets). Column names are matched loosely, so most timesheet exports work after renaming a column or two. One row per person, day and deal; hours up to two decimals. Deals are matched by name and must already exist and be set up (time never creates a deal). **Preview** values every row at the employee's rate and lists every problem by row: unknown deal or employee, no Hourly Cost Rate, a tag not in its group, bad dates or hours. Nothing is saved unless the whole file checks out. Rows already imported are skipped (by external_id, or by the row's own date, employee, deal, hours and description), so uploading a longer export again only adds what's new. Then tick entries, pick the journal entry date and **Post selected**; the confirmation shows the entry by deal before anything is posted. Entries imported by mistake can be deleted until they're posted.
 
-**The time API.** Other tools and agents can send time to `POST /api/time` with `Authorization: Bearer <REKINDLE_ADMIN_TOKEN>` and a JSON body: `{"source": "harvest", "entries": [{"entry_date": "2026-12-09", "employee_email": "pat@firm.com", "hours": 1.5, "deal": "Project Falcon", "description": "Lender call", "external_id": "H-123", "Class": "Private Equity"}]}`. It runs the same checks as the CSV import and answers with what was saved, what was skipped as already imported, and every problem. Entries arrive ready to post; a person still posts them.
+**API keys.** On **Settings → API keys**, admins make a key for one person: **Log and see own time** (logs and lists that person's hours only, no costs) or **Admin** (anyone's time, costs and unbilled amounts). The key is shown once; Rekindle keeps only a fingerprint, lists keys by their first characters with when each was last used, and **Revoke** stops one at once. Time logged with a key is recorded as that person's in the audit log. Make one key per person and per tool, so each can be revoked on its own.
+
+**The MCP connector (Ember, Claude and other AI tools).** Rekindle is an MCP server at `https://<host>/mcp`. Connect with the header `Authorization: Bearer <key>`, or, for tools that only take a URL, use the **MCP connector URL** shown with the new key (`https://<host>/mcp/<key>`; treat it like a password). Its tools: **log_time** (one entry or several; checked like an import; logs the key owner's own time unless it's an admin key), **list_time**, **list_deals**, and for admin keys **unbilled_by_deal**. Nothing logged this way is posted: it waits on **Time** for an admin to post, like an import. So "log 2.5 hours yesterday on Falcon, lender call" in Ember becomes a time entry ready to post.
+
+**The time API.** Other tools can send time to `POST /api/time` with `Authorization: Bearer <key>` and a JSON body: `{"source": "harvest", "entries": [{"entry_date": "2026-12-09", "employee_email": "pat@firm.com", "hours": 1.5, "deal": "Project Falcon", "description": "Lender call", "external_id": "H-123", "Class": "Private Equity"}]}`. It runs the same checks as the CSV import and answers with what was saved, what was skipped as already imported, and every problem. With a time key, `employee_email` can be left out (it's the key's owner) and can't be anyone else. Entries arrive ready to post; a person still posts them.
 
 **Test with one bill.** Enter a test bill with a few 13190 lines across a Deal, a Fund and an Allocation deal, then:
 
@@ -287,7 +316,10 @@ Inside Campfire's own records:
 | Time import: "… has no Hourly Cost Rate" | The vendor's `hourly_cost_rate` field is blank | Enter it on the vendor record |
 | Time import: "no Class tag called …" | The value isn't a tag in that group (case and spacing are ignored) | Fix the spelling, or create the tag in Campfire |
 | Time import: no tag group columns in the template | Rekindle couldn't list the tag groups (Render's Logs show `tag_groups_failed`) | Check the app's Tags permission; the import still works without them |
-| Time: "Before time can be posted" | The recovery account, 13190's ID, the entity or the Professional Time tag isn't set | Set the Render variables in Step 2 |
+| Time: "Before time can be posted" | The recovery account, 13190's ID, the entity or the Professional Time tag isn't set | Settings → Workspace setup → Find in Campfire, or enter them there |
+| Workspace setup: **Find in Campfire** finds nothing, or says it couldn't read Campfire | The app can't list tag groups or accounts (Tags, Chart of Accounts permissions), or Campfire's tag group list is somewhere Rekindle doesn't look | Check Step 3b; enter the IDs by hand meanwhile |
+| MCP or time API: 401 "Unknown or revoked Rekindle API key" | Wrong key, or revoked | Make a new key on Settings → API keys |
+| MCP log_time: "This key logs time for … only" | A time key tried to log someone else's hours | Log it with that person's key, or an admin key |
 | Time history: **Check Campfire** | Rekindle couldn't tell whether the time JE posted | Search Campfire for the `RK-TM-…` reference; **It was posted** (with its ID) or **It wasn't posted** |
 | **Import**: "That looks like an Excel file" | In Excel, use **File › Save As › CSV**, or copy the cells and paste them on the Import page |
 
@@ -355,10 +387,7 @@ Most problems show as a red banner in Rekindle or a line in Render's **Logs**; m
 | `REKINDLE_FRAME_ANCESTORS` | Optional | Sites allowed to show Rekindle in a frame (default: Campfire) |
 | `CAMPFIRE_APP_URL` | Optional | Campfire's web address for links to invoices and journal entries; default `https://app.meetcampfire.com` |
 | `REKINDLE_DEMO` | Optional | `true` shows the test bill instead of live data |
-| `REKINDLE_TIME_RECOVERY_ACCOUNT_ID` | For time | The account posting time credits (contra account under salaries) |
-| `REKINDLE_TIME_CATEGORY_TAG_ID` | For time | The Professional Time tag in Recharge Category |
-| `REKINDLE_UNBILLED_ACCOUNT_ID` | For time | 13190's Campfire ID (default in `config/rekindle.json`) |
-| `REKINDLE_TIME_ENTITY_ID` | For time | The entity time is booked in (default in `config/rekindle.json`) |
+| `REKINDLE_TIME_RECOVERY_ACCOUNT_ID`, `REKINDLE_TIME_CATEGORY_TAG_ID`, `REKINDLE_UNBILLED_ACCOUNT_ID`, `REKINDLE_TIME_ENTITY_ID` | Optional | Time settings as Render variables; Settings → Workspace setup is the usual place and wins |
 
 **Addresses on the Rekindle service**
 
@@ -372,6 +401,7 @@ Most problems show as a red banner in Rekindle or a line in Render's **Logs**; m
 | `/webhooks/campfire` | Bill webhook |
 | `/deals/import`, `/deals/import/template.csv` | Import deal setup and splits from a CSV file, and its template (admins) |
 | `/time`, `/time/import`, `/time/import/template.csv` | Time entries, the time import and its template (admins) |
-| `POST /api/time` | Time entries as JSON from other tools and agents (bearer token) |
+| `POST /api/time` | Time entries as JSON from other tools (personal API key) |
+| `POST /mcp`, `POST /mcp/<key>` | The MCP connector (personal API key) |
 
 **Test workspace IDs** (David Silver - Rekindle, entity 57560), as a worked example for `config/rekindle.json`: tag groups Deals 46588, Recharge Category 46589, Billback Status 46610, Billback Customer 46612, Class 47704; Billback Status Pending 1027943, Allocated Pending Invoice 1027946, Billed 1027947; account 13190 = 1484989; Reimbursable Item product 699767. A new customer's IDs will differ.

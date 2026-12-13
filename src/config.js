@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { effectiveConfig } from './setup.js';
 import { isConnected } from './campfire.js';
+import { applySettings, SETTINGS_KEY } from './workspace.js';
 
 // The starter file. Deal setup saved in Rekindle and live Campfire tags are
 // layered on top of it by loadConfig().
@@ -18,13 +19,15 @@ export const demoMode = () => process.env.REKINDLE_DEMO === 'true' || (!process.
 export async function loadConfig() {
   const { getStore } = await import('./store.js');
   const store = await getStore();
+  // This customer's workspace settings (Settings → Workspace setup) over the starter file.
+  const base = applySettings(config, (store.getSettings ? await store.getSettings() : {})[SETTINGS_KEY]);
   let tags = null;
   if (!demoMode()) {
     const { listTags } = await import('./campfire.js');
     const [deals, billbackCustomers, billingGroups] = await Promise.all([
-      listTags(config.tagGroups.deals),
-      listTags(config.tagGroups.billbackCustomer),
-      config.tagGroups.billingGroup ? listTags(config.tagGroups.billingGroup).catch(() => []) : [],
+      listTags(base.tagGroups.deals),
+      listTags(base.tagGroups.billbackCustomer),
+      base.tagGroups.billingGroup ? listTags(base.tagGroups.billingGroup).catch(() => []) : [],
     ]);
     tags = { deals, billbackCustomers, billingGroups };
   }
@@ -54,5 +57,5 @@ export async function loadConfig() {
     }
   }
   const expensedCustomers = new Set(customers.filter((c) => c.expensed).map((c) => Number(c.id)));
-  return effectiveConfig(config, { tags, setups, owners, links, groups, saved, expensedCustomers });
+  return effectiveConfig(base, { tags, setups, owners, links, groups, saved, expensedCustomers });
 }

@@ -20,7 +20,31 @@ Staff time billed back to deals like expenses. It doesn't matter where time is t
 
 **Still to do:** a department column; Excel files directly; a rate history (today the rate is read at import).
 
+### Workspace setup per customer (December 2026)
+
+Each customer's tag group and tag IDs, accounts, invoice product and time settings live in Rekindle's database, edited on **Settings → Workspace setup**, with **Find in Campfire** filling them by name and a checklist of what's missing. A new customer needs no repo edits.
+
+**Still to do:** invoice branding on Settings too (it's still in `config/rekindle.json`); checking the custom fields themselves.
+
+### API keys and the MCP connector (December 2026)
+
+Personal API keys (log own time, or admin), shown once, revocable, recorded in the audit log. Rekindle is an MCP server at `/mcp` (Streamable HTTP; bearer key or key in the URL) with log_time, list_time, list_deals and unbilled_by_deal, so Ember, Claude and other AI tools can log time by chat. Nothing posts from there: time waits for an admin.
+
+**Still to do:** OAuth sign-in for clients that require it; check Ember's connector against it.
+
 ## Planned
+
+### Multi-tenant: one Rekindle for many customers
+
+Today each customer gets their own Rekindle (a Render service and database) connected to one Campfire workspace. Multi-tenant means one shared Rekindle serving many customers, each seeing only their own workspace.
+
+**Why:** one place to upgrade, monitor and support; a new customer is a sign-up, not a deployment; lower hosting cost per customer.
+
+**Scope:** a workspace ID on every table (deals, approvals, invoices, time, settings, keys) and on every query; one Campfire connection per workspace, chosen by who's signed in; sign-in that knows which workspace a person belongs to (Campfire's cf_ctx already says); per-workspace admins and keys; tests that prove one customer can never see another's data.
+
+**Open questions:** host it (Campfire or us), and how customers are billed; whether some customers still want their own deployment.
+
+**Status:** not started.
 
 ### Multicurrency
 
@@ -54,18 +78,9 @@ Bill time at cost plus a markup, sold as an add-on to billing back time at cost.
 
 **Status:** not started.
 
-### Logging time from Ember and other agents
+### Logging time from Ember
 
-Let people log hours by asking: "Log 2.5 hours yesterday on Falcon, lender call."
-
-**Scope:** Ember (or any agent) turns the request into a time entry and sends it to Rekindle, which checks it like an import and holds it for posting. `POST /api/time` already does this for anything that can send JSON with a bearer token.
-
-**Open questions:**
-
-- Can a custom Ember agent call an outside URL with a header? If not, a Rekindle MCP endpoint (Streamable HTTP; tools such as log_time, list_time, unbilled_by_deal) may be the way in.
-- Sign-in: one shared token can't say who logged the time. Per-user tokens or OAuth are needed before this is offered to customers.
-
-**Status:** API built; Ember connection not started.
+**Status:** the MCP connector is built (see Built). Next: connect Ember's custom connector to `/mcp` and try it with a time key; if Ember needs OAuth rather than a key, add OAuth.
 
 ## Asks of Campfire
 
@@ -91,4 +106,6 @@ Built and tested against a stand-in Campfire, not yet confirmed against the real
 - [ ] Payment Information box: Rekindle can read the entity's Invoice Message
 - [ ] Time: employees come back from `/coa/api/vendor?vendor_type=vendor` with their email, and the rate as `custom_field_hourly_cost_rate`
 - [ ] Time: the tag group list is found (Rekindle tries `/coa/api/v1/tag_group`, `/coa/api/tag_group` and the hyphenated forms)
+- [ ] Workspace setup: Find in Campfire lists accounts from `/coa/api/account/balance-sheet` and finds 13190 by number
+- [ ] MCP: Ember (and Claude) connect to `/mcp` with a key, and log_time works
 - [ ] Time: the time journal entry posts with vendor and tags on each line

@@ -666,8 +666,8 @@ ${groups.length ? `<label class="filter"><span>Billing group</span><select name=
   else if (!durable) why = 'Connect the database (DATABASE_URL) first, so Rekindle keeps a permanent record of what it has billed.';
   const setupNote = !ctx.productMissing ? ''
     : ctx.productValue
-      ? `<div class="banner bad"><b>Invoice product isn't a number.</b> <code>REKINDLE_INVOICE_PRODUCT_ID</code> is "${esc(ctx.productValue.slice(0, 60))}". Use the product's number (e.g. 699767), not its long ID.</div>`
-      : '<div class="banner bad"><b>Invoice product not set.</b> Set <code>REKINDLE_INVOICE_PRODUCT_ID</code> on Render to the number of the Campfire product used on invoice lines. Its Invoice Credit Account should be 13190 Unbilled Receivable, so invoices clear the unbilled balance.</div>';
+      ? `<div class="banner bad"><b>Invoice product isn't a number.</b> The invoice product is "${esc(ctx.productValue.slice(0, 60))}". Use the product's number (e.g. 699767), not its long ID.</div>`
+      : '<div class="banner bad"><b>Invoice product not set.</b> Set it on <a href="/settings#workspace">Settings → Workspace setup</a>: the number of the Campfire product used on invoice lines. Its Invoice Credit Account should be 13190 Unbilled Receivable, so invoices clear the unbilled balance.</div>';
   const flashHtml = flash ? `<div class="banner ${flash.ok ? 'good' : 'bad'}" style="white-space:pre-line">${esc(flash.text)}</div>` : '';
 
   return layout({
@@ -765,12 +765,14 @@ ${ep?.error ? row('Endpoints', `<span class="no">${esc(ep.error)}</span>`) : ep 
 </tbody></table></div></details>`;
   return layout({
     active: 'settings', title: 'Settings', ctx,
-    body: `${flashHtml}<div class="head"><div><h1 class="title">Settings</h1><p class="sub">How Rekindle connects to Campfire.</p></div></div>
+    body: `${flashHtml}<div class="head"><div><h1 class="title">Settings</h1><p class="sub">How Rekindle connects to Campfire, and this workspace's setup.</p></div></div>
 ${ctx.user?.campfireUserId != null ? `<div class="banner ${ctx.admin ? 'good' : 'demo'}">Signed in from Campfire as user <b>${esc(ctx.user.campfireUserId)}</b>${ctx.user.workspace != null ? ` in workspace <b>${esc(ctx.user.workspace)}</b>` : ''}. ${String(ctx.user.email || '').startsWith('campfire-user-') ? 'Not linked to a Rekindle email yet: use <b>Link my account</b>, or an admin can add it in <code>REKINDLE_CAMPFIRE_USERS</code>.' : `Linked to <b>${esc(ctx.user.email)}</b>.`} ${ctx.admin ? 'You are an admin.' : ''}${ctx.user.workspace != null ? ` To accept only this workspace, set <code>REKINDLE_CAMPFIRE_WORKSPACES</code> to <code>${esc(ctx.user.workspace)}</code>.` : ''}</div>` : ''}
 ${ctx.loadError ? `<div class="banner bad">Couldn't read Campfire just now: ${esc(ctx.loadError)}</div>` : ''}
 <div class="card"><div class="pad"><h2 style="margin:0">Campfire connection</h2>${status}</div>${details}${actions}</div>
 ${st.fallbacks?.length ? `<div class="card"><div class="pad"><h2 style="margin:0">Still using the API key</h2><p class="sub" style="margin:0">Campfire refused the app these calls, so Rekindle made them with <code>CAMPFIRE_API_KEY</code>. Give the Rekindle app the matching permission in Campfire (Settings → Apps), reconnect, and keep the API key until this list stays empty.</p></div><div class="scroll"><table><thead><tr><th>Call</th><th class="num">Times</th><th>Last</th></tr></thead><tbody>${st.fallbacks.map((f) => `<tr><td><code>${esc(f.path)}</code></td><td class="num">${f.count}</td><td>${esc(atET(f.last))}</td></tr>`).join('')}</tbody></table></div></div>` : ''}
+${ctx.admin && ctx.workspace ? workspaceCard(ctx.workspace) : ''}
 ${ctx.admin && ctx.admins ? adminsCard(ctx.admins, ctx.user) : ''}
+${ctx.admin ? apiKeysCard(ctx.apiKeys || [], ctx.mcpUrl) : ''}
 ${ctx.admin && ctx.reclassSetup ? reclassAccountsCard(ctx.reclassSetup) : ''}
 ${ctx.admin ? linkedPeople(ctx.links || []) : ''}
 ${tech}`,
@@ -1311,5 +1313,60 @@ export function timeImportPage(ctx, { result = null, text = '', filename = '', e
   return layout({
     active: 'time', title: 'Import time', ctx,
     body: `<div><span class="small muted"><a href="/time">Time</a> › Import</span><h1 class="title" style="margin-top:6px">Import time</h1><p class="sub">From any timesheet tool, a spreadsheet, or by hand.${filename ? ` File: <b>${esc(filename)}</b>.` : ''}</p></div>${body}`,
+  });
+}
+
+
+// ---- Settings → Workspace setup: this customer's IDs, kept in Rekindle
+const FROM = { saved: 'Saved here', Render: 'Render variable', starter: 'Starter file' };
+function workspaceCard({ check }) {
+  const missing = check.filter((f) => f.required && !f.ok);
+  const field = 'min-height:34px;width:100%;max-width:260px;padding:0 8px;border:1px solid var(--field-line);border-radius:8px;font:inherit;background:var(--surface);color:var(--ink)';
+  let area = '';
+  const rows = check.map((f) => {
+    const head = f.area !== area ? `<tr><th colspan="4" style="background:var(--soft)">${esc(f.area)}${f.area === 'Time billing' ? ' <span class="small muted">(only if billing back time)</span>' : ''}</th></tr>` : '';
+    area = f.area;
+    const state = f.ok ? pill('Set', 'background:var(--good-tint);color:var(--good)') : f.required ? pill('Missing', 'background:var(--bad-tint);color:var(--bad)') : pill('Not set', 'background:var(--hover);color:var(--nav-ink)');
+    const value = f.from === 'saved' ? f.value ?? '' : '';
+    const placeholder = f.ok && f.from !== 'saved' ? `${f.value} (${FROM[f.from] || f.from})` : (f.text ? '' : 'ID');
+    return `${head}<tr><td><b>${esc(f.label)}</b>${f.hint ? `<div class="small muted" style="white-space:normal;max-width:360px">${esc(f.hint)}</div>` : ''}</td><td>${state}${f.foundName ? `<div class="small muted">${esc(f.foundName)}</div>` : ''}</td>
+<td><input name="${esc(f.path)}" form="ws-form" value="${esc(value)}" placeholder="${esc(placeholder)}" ${f.text ? '' : 'inputmode="numeric"'} style="${field}" aria-label="${esc(f.label)}"></td><td class="small muted">${f.from ? esc(FROM[f.from] || f.from) : '—'}</td></tr>`;
+  }).join('');
+  return `<div class="card" id="workspace"><div class="pad"><h2 style="margin:0">Workspace setup</h2>
+<p class="sub" style="margin:0">The tag groups, tags, accounts and fields Rekindle uses in this customer's Campfire. <b>Find in Campfire</b> fills them by name; anything entered here wins over Render variables and the starter file. Blank = not set here.</p>
+${missing.length ? `<div class="banner bad">Missing: ${missing.map((f) => esc(f.label)).join(', ')}.</div>` : '<div class="banner good">Everything Rekindle needs is set.</div>'}
+<div style="display:flex;gap:8px;flex-wrap:wrap"><form method="post" action="/settings/workspace/find"><button class="btn" type="submit">Find in Campfire</button></form><button class="btn primary" type="submit" form="ws-form">Save</button></div>
+<p class="small muted" style="margin:0">Rekindle can't check these for you; set them up in Campfire too: the <b>Billing Type</b> custom field on bill lines (Deal, Fund, Allocation, Expense), the <b>Expensed</b> checkbox on customers, the <b>Hourly Cost Rate</b> number field on vendors (for time), and the invoice product's <b>Invoice Credit Account</b> = the unbilled account.</p></div>
+<form id="ws-form" method="post" action="/settings/workspace"></form>
+<div class="scroll"><table><thead><tr><th>Setting</th><th>Status</th><th>Value</th><th>From</th></tr></thead><tbody>${rows}</tbody></table></div></div>`;
+}
+
+// ---- Settings → API keys and the MCP connector
+const SCOPE_TEXT = { time: 'Log and see own time', admin: 'Admin: anyone\'s time, costs, unbilled' };
+function apiKeysCard(keys, mcpUrl) {
+  const field = 'min-height:36px;padding:0 8px;border:1px solid var(--field-line);border-radius:8px;font:inherit;background:var(--surface);color:var(--ink)';
+  const rows = keys.map((k) => `<tr${k.revoked_at ? ' style="opacity:.6"' : ''}><td><b>${esc(k.name)}</b><div class="small muted"><code>${esc(k.prefix)}…</code></div></td><td>${esc(k.email)}</td><td>${esc(SCOPE_TEXT[k.scope] || k.scope)}</td><td class="small">${esc(atET(k.created_at))}<div class="muted">by ${esc(k.created_by)}</div></td><td class="small">${k.last_used_at ? esc(atET(k.last_used_at)) : 'Never'}</td>
+<td>${k.revoked_at ? pill('Revoked', 'background:var(--hover);color:var(--nav-ink)') : `<form method="post" action="/settings/api-keys/revoke"><input type="hidden" name="id" value="${esc(k.id)}"><button class="btn sm" type="submit">Revoke</button></form>`}</td></tr>`).join('');
+  return `<div class="card" id="api-keys"><div class="pad"><h2 style="margin:0">API keys and MCP connector</h2>
+<p class="sub" style="margin:0">Each key belongs to one person, so time it logs is theirs and the audit log says who. A <b>time</b> key logs and lists its owner's own hours (no costs); an <b>admin</b> key can log anyone's time and see costs and unbilled amounts. Keys work for the time API (<code>POST /api/time</code>) and the MCP connector at <code>${esc(mcpUrl || '/mcp')}</code>. A key is shown once, when it's made.</p>
+<form method="post" action="/settings/api-keys" class="inline" style="gap:8px;flex-wrap:wrap;align-items:flex-end">
+<label class="filter" style="min-width:180px"><span>Name</span><input name="name" required maxlength="80" placeholder="e.g. Jordan · Ember" style="${field}"></label>
+<label class="filter" style="min-width:220px"><span>Person's email</span><input name="email" type="email" required style="${field}"></label>
+<label class="filter" style="min-width:200px"><span>Can</span><select name="scope" style="${field}"><option value="time">Log and see own time</option><option value="admin">Admin</option></select></label>
+<button class="btn primary" type="submit">Make key</button></form></div>
+${rows ? `<div class="scroll"><table><thead><tr><th>Key</th><th>Person</th><th>Can</th><th>Made</th><th>Last used</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : ''}</div>`;
+}
+
+export function apiKeyCreatedPage(ctx, { key, name, email, scope, base }) {
+  const box = 'width:100%;min-height:36px;padding:0 8px;border:1px solid var(--field-line);border-radius:6px;font:inherit;font-family:ui-monospace,monospace;font-size:12px;background:var(--surface);color:var(--ink)';
+  return layout({
+    active: 'settings', title: 'New API key', ctx, scripts: ['/static/link.js'],
+    body: `<div><span class="small muted"><a href="/settings#api-keys">Settings</a> › New API key</span><h1 class="title" style="margin-top:6px">${esc(name)}</h1><p class="sub">For ${esc(email)} · ${esc(SCOPE_TEXT[scope] || scope)}</p></div>
+<div class="banner demo"><b>Copy it now.</b> Rekindle keeps only a fingerprint of the key, so it can't show it again. Lost it? Revoke it and make another.</div>
+<div class="card pad" style="gap:14px;max-width:820px">
+<label class="filter" style="flex:none;width:100%"><span>API key</span><div style="display:flex;gap:8px"><input id="k-key" readonly value="${esc(key)}" style="${box}"><button type="button" class="btn sm" data-copy-link="k-key">Copy</button></div></label>
+<label class="filter" style="flex:none;width:100%"><span>MCP connector URL (key in the address, for connectors that only take a URL)</span><div style="display:flex;gap:8px"><input id="k-url" readonly value="${esc(`${base}/mcp/${key}`)}" style="${box}"><button type="button" class="btn sm" data-copy-link="k-url">Copy</button></div></label>
+<p class="sub" style="margin:0">Or connect to <code>${esc(base)}/mcp</code> with the header <code>Authorization: Bearer &lt;key&gt;</code>. The same key works for <code>POST ${esc(base)}/api/time</code>. Treat the URL like a password: anyone with it can log time as ${esc(email)}.</p>
+<div><a class="btn primary" href="/settings#api-keys">Done</a></div></div>`,
   });
 }

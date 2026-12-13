@@ -459,3 +459,17 @@ export async function listTagGroups() {
   }
   throw last;
 }
+
+// Every active account (for Settings → Workspace setup: finding 13190's ID and
+// the time recovery account by name).
+export async function listAccounts() {
+  const limit = 500;
+  const all = [];
+  for (let offset = 0; offset < 20_000; offset += limit) {
+    const page = await request('/coa/api/account/balance-sheet', { include_inactive: false, limit, offset });
+    const rows = Array.isArray(page) ? page : page.results || [];
+    all.push(...rows.filter((a) => !a.is_deleted && a.status !== 'INACTIVE'));
+    if (rows.length < limit) break;
+  }
+  return all.map((a) => ({ id: a.id, number: a.number ?? null, name: a.name || '', label: a.name_and_number || [a.number, a.name].filter(Boolean).join(' - ') }));
+}
