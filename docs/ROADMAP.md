@@ -16,7 +16,7 @@ Admins can load deals, their setup and allocation splits from a CSV file on **De
 
 ### Billing back time, at cost (December 2026)
 
-Staff time billed back to deals like expenses. It doesn't matter where time is tracked: a CSV export from any timesheet tool (or a spreadsheet), or `POST /api/time` from any tool or agent, becomes the same time entry. Each entry is valued at the employee's **Hourly Cost Rate** (a custom field on their Campfire vendor record, saved on the entry), posted in one journal entry (Dr 13190 / Cr a time recovery account, tagged with the deal, Professional Time and any tag-group columns), then allocated, approved and invoiced with the deal's expenses. Re-importing the same rows is skipped. See the [Implementation Guide](IMPLEMENTATION.md#step-4--set-up-deals-test-go-live).
+Staff time billed back to deals like expenses. It doesn't matter where time is tracked: a CSV export from any timesheet tool (or a spreadsheet), or `POST /api/time` from any tool or agent, becomes the same time entry. Each entry is valued at the employee's **Hourly Cost Rate** (a custom field on their Campfire Employee payee, saved on the entry), posted in one journal entry (Dr 13190 / Cr a time recovery account, tagged with the deal, Professional Time and any tag-group columns), then allocated, approved and invoiced with the deal's expenses. Re-importing the same rows is skipped. See the [Implementation Guide](IMPLEMENTATION.md#step-4--set-up-deals-test-go-live).
 
 **Still to do:** a department column; Excel files directly; a rate history (today the rate is read at import).
 
@@ -123,7 +123,7 @@ Platform limits Rekindle works around today, to raise with Campfire's team.
 | Include the user's email in `cf_ctx` | Users link their account once (Link my account, or an admin assigns them) |
 | Allow apps the openid, email and profile scopes | Sign in with Campfire is hidden; people sign in to Rekindle directly |
 | Custom app icons, including in the page header | Campfire's default icon shows |
-| An employee record (or custom fields on users) for cost rates | Employees are vendors with an Hourly Cost Rate custom field |
+| Document the Employee payee type in the API (vendor_type=employee) | Rekindle reads Employee payees, then Vendor payees |
 | Document the tag group list endpoint | Rekindle tries the likely paths |
 | Use the app's name in the browser tab title (it says "App \| Campfire") | None |
 
@@ -135,7 +135,7 @@ Built and tested against a stand-in Campfire, not yet confirmed against the real
 - [ ] New deal: creates the Deals tag, and for a new company the Campfire customer and its Billback Customer tag
 - [ ] Invoice and journal entry links open the record from inside Campfire
 - [ ] Payment Information box: Rekindle can read the entity's Invoice Message
-- [ ] Time: employees come back from `/coa/api/vendor?vendor_type=vendor` with their email, and the rate as `custom_field_hourly_cost_rate`
+- [ ] Time: Employee payees come back from `/coa/api/vendor?vendor_type=employee` with their email, and the rate as `custom_field_hourly_cost_rate`
 - [ ] Time: the tag group list is found (Rekindle tries `/coa/api/v1/tag_group`, `/coa/api/tag_group` and the hyphenated forms)
 - [ ] Workspace setup: Find in Campfire lists accounts from `/coa/api/account/balance-sheet` and finds 13190 by number
 - [ ] MCP: Ember (and Claude) connect to `/mcp` with a key, and log_time works

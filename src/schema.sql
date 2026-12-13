@@ -213,7 +213,7 @@ ALTER TABLE saved_allocations ADD COLUMN IF NOT EXISTS used_at timestamptz;
 
 -- Billing back time (at cost). Each time entry is imported (CSV, the time
 -- API, ...), valued at the employee's Hourly Cost Rate (a custom field on
--- their Campfire vendor record, saved here so later rate changes don't touch
+-- their Campfire Employee payee, saved here so later rate changes don't touch
 -- it), then posted to the unbilled account by a time journal entry. Once
 -- posted it is billed back like a bill line: allocated, approved, invoiced.
 --   imported -> posted -> billed (or expensed)

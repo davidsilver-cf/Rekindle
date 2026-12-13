@@ -1290,7 +1290,7 @@ export function timeImportPage(ctx, { result = null, text = '', filename = '', e
 <label class="filter" style="flex:none;width:100%"><span>CSV file</span><input type="file" name="file" accept=".csv,text/csv,text/plain" style="${field}"></label>
 <details><summary class="small" style="cursor:pointer;color:var(--accent-dark)">Or paste the rows instead</summary>
 <textarea name="csv" rows="8" style="${field};width:100%;margin-top:8px;font-family:ui-monospace,monospace;font-size:12px" placeholder="entry_date,employee_email,employee_name,hours,deal,description,external_id">${esc(text)}</textarea></details>
-<p class="small muted" style="margin:0">Each employee is matched to their Campfire vendor record by email (or exactly the same name), and valued at its <b>Hourly Cost Rate</b>. Deals are matched by name and must already be set up. Rows already imported are skipped, so re-uploading an export is safe.</p>
+<p class="small muted" style="margin:0">Each person is matched to their Campfire <b>Employee</b> payee (or Vendor payee) by email, or exactly the same name, and valued at its <b>Hourly Cost Rate</b>. Deals are matched by name and must already be set up. Rows already imported are skipped, so re-uploading an export is safe.</p>
 <div style="display:flex;gap:8px"><button class="btn primary" type="submit">Preview</button><a class="btn" href="/time">Cancel</a></div></form>`;
   let body;
   if (!result) body = `${error ? `<div class="banner bad">${esc(error)}</div>` : ''}${upload}`;
@@ -1336,7 +1336,7 @@ function workspaceCard({ check }) {
 <p class="sub" style="margin:0">The tag groups, tags, accounts and fields Rekindle uses in this customer's Campfire. <b>Find in Campfire</b> fills them by name; anything entered here wins over Render variables and the starter file. Blank = not set here.</p>
 ${missing.length ? `<div class="banner bad">Missing: ${missing.map((f) => esc(f.label)).join(', ')}.</div>` : '<div class="banner good">Everything Rekindle needs is set.</div>'}
 <div style="display:flex;gap:8px;flex-wrap:wrap"><form method="post" action="/settings/workspace/find"><button class="btn" type="submit">Find in Campfire</button></form><button class="btn primary" type="submit" form="ws-form">Save</button></div>
-<p class="small muted" style="margin:0">Rekindle can't check these for you; set them up in Campfire too: the <b>Billing Type</b> custom field on bill lines (Deal, Fund, Allocation, Expense), the <b>Expensed</b> checkbox on customers, the <b>Hourly Cost Rate</b> number field on vendors (for time), and the invoice product's <b>Invoice Credit Account</b> = the unbilled account.</p></div>
+<p class="small muted" style="margin:0">Rekindle can't check these for you; set them up in Campfire too: the <b>Billing Type</b> custom field on bill lines (Deal, Fund, Allocation, Expense), the <b>Expensed</b> checkbox on customers, the <b>Hourly Cost Rate</b> number field on payees, filled in on each Employee payee (for time), and the invoice product's <b>Invoice Credit Account</b> = the unbilled account.</p></div>
 <form id="ws-form" method="post" action="/settings/workspace"></form>
 <div class="scroll"><table><thead><tr><th>Setting</th><th>Status</th><th>Value</th><th>From</th></tr></thead><tbody>${rows}</tbody></table></div></div>`;
 }

@@ -6,7 +6,7 @@
 //
 //   1. import  Check each entry (deal set up, employee known, a cost rate),
 //              value it at the employee's Hourly Cost Rate (a custom field
-//              on their Campfire vendor record) and save it. The rate is kept
+//              on their Campfire Employee payee) and save it. The rate is kept
 //              on the entry, so a later raise doesn't change it. The same
 //              entry is never imported twice (see entryKey).
 //   2. post    One Campfire journal entry per batch: for each entry
@@ -211,11 +211,11 @@ export function planTimeImport(input, { config, employees, existingKeys = new Se
     else if (!emp) {
       const amb = (email && byEmail.get(email) === 'ambiguous') || (name && byName.get(norm(name)) === 'ambiguous');
       rowErrs.push(amb
-        ? `more than one Campfire vendor matches ${email || name}; give the employee's email, and put it on their vendor record.`
-        : `no Campfire vendor for ${email || name}. Each employee needs a vendor record (with their email, or exactly the same name).`);
+        ? `more than one Campfire vendor matches ${email || name}; give the employee's email, and put it on their Employee payee record.`
+        : `no Campfire Employee or Vendor payee for ${email || name}. Each person needs an Employee payee record with their email (or exactly the same name).`);
     } else if (!(Number(emp.rate) > 0)) {
       noRate.add(emp.name);
-      rowErrs.push(`${emp.name} has no Hourly Cost Rate on their Campfire vendor record.`);
+      rowErrs.push(`${emp.name} has no Hourly Cost Rate on their Campfire payee record.`);
     }
 
     // Tag columns: each value must be a tag in its group (case and spacing ignored).
@@ -249,7 +249,7 @@ export function planTimeImport(input, { config, employees, existingKeys = new Se
       dealsTagId: deal.dealsTagId, dealsTagName: deal.dealsTag, billingType: deal.billingType, description, tags,
     });
   }
-  if (noRate.size) warnings.unshift(`Add the Hourly Cost Rate on the vendor record of: ${[...noRate].join(', ')}.`);
+  if (noRate.size) warnings.unshift(`Add the Hourly Cost Rate on the payee record of: ${[...noRate].join(', ')}.`);
   return { errors, warnings, entries, duplicates };
 }
 

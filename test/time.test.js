@@ -28,6 +28,9 @@ const vendors = [
   { id: 503, vendor_type: 'vendor', name: 'No Rate', email: 'norate@examplecapital.com', status: 'ACTIVE' },
   { id: 504, vendor_type: 'vendor', name: 'Law Firm LLP', status: 'ACTIVE' },
 ];
+// Jordan is also an Employee payee (EMP-…): that record, with its rate, wins over his vendor record.
+const employeePayees = [{ id: 601, vendor_type: 'employee', name: 'Jordan Smith', email: 'jsmith@examplecapital.com', custom_field_hourly_cost_rate: 185 }];
+vendors[0].custom_field_hourly_cost_rate = null; // the vendor record has no rate
 const sent = { jes: [], invoices: [], patches: [] };
 let failJe = null;
 let nextId = 9000;
@@ -55,7 +58,8 @@ const fake = http.createServer((req, res) => {
     if (url.pathname === '/coa/api/tag_group') return json(200, { results: tagGroups });
     if (url.pathname === '/coa/api/tag') { const r = tags[url.searchParams.get('group')] || []; return json(200, { results: r }); }
     if (url.pathname === '/coa/api/vendor' && req.method === 'GET') {
-      return json(200, { results: url.searchParams.get('vendor_type') === 'vendor' ? vendors : [] });
+      const type = url.searchParams.get('vendor_type');
+      return json(200, { results: type === 'vendor' ? vendors : type === 'employee' ? employeePayees : [] });
     }
     if (url.pathname === '/coa/api/journal_entry' && req.method === 'POST') {
       if (failJe === '400') { failJe = null; return json(400, { error: 'account closed' }); }
@@ -132,11 +136,11 @@ test('preview lists every problem by row and saves nothing', async () => {
   assert.match(page, /6 problems to fix/);
   assert.match(page, /Row 2: &quot;yesterday&quot; isn&#39;t a date/);
   assert.match(page, /Row 3: no deal called &quot;Project Nowhere&quot;/);
-  assert.match(page, /Row 4: no Campfire vendor for ghost@examplecapital.com/);
+  assert.match(page, /Row 4: no Campfire Employee or Vendor payee for ghost@examplecapital.com/);
   assert.match(page, /Row 5: No Rate has no Hourly Cost Rate/);
   assert.match(page, /Row 6: 25 hours in one day/);
   assert.match(page, /Row 7: 1.333 hours: use at most two decimals/);
-  assert.match(page, /Add the Hourly Cost Rate on the vendor record of: No Rate/);
+  assert.match(page, /Add the Hourly Cost Rate on the payee record of: No Rate/);
   const tagged = await (await post('/time/import/preview', { csv: 'date,email,hours,deal,Class,Locaton\n2026-12-07,jsmith@examplecapital.com,1,Fund I,Venture,NYC' })).text();
   assert.match(tagged, /Row 2: no Class tag called &quot;Venture&quot;/);
   assert.match(tagged, /Column &quot;Locaton&quot; isn&#39;t a time field or tag group, so it&#39;s ignored/);
@@ -189,7 +193,7 @@ test('posting makes one journal entry: Dr unbilled / Cr time recovery, tagged wi
   const fundI = dr.find((t) => t.tags.some((x) => x.id === 1027964));
   assert.deepEqual(fundI.tags.map((x) => x.id).sort(), [1027964, TIME_CATEGORY, CLASS_PE, 1099100, PENDING].sort());
   assert.ok(cr.find((t) => t.tags.some((x) => x.id === 1027964)).tags.some((x) => x.id === CLASS_PE));
-  assert.equal(fundI.vendor, 501);
+  assert.equal(fundI.vendor, 601); // the Employee payee
   assert.ok(!cr.some((t) => t.tags.some((x) => x.id === PENDING))); // only the unbilled side is Pending
   // Posting again does nothing: the entries are posted.
   assert.equal((await post('/time/post', form)).headers.get('location'), '/time?nothing=1');

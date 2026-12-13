@@ -29,6 +29,7 @@ const vendors = [
   { id: 501, vendor_type: 'vendor', name: 'Jordan Smith', email: 'jsmith@examplecapital.com', custom_field_hourly_cost_rate: 185 },
   { id: 502, vendor_type: 'vendor', name: 'Aisha Khan', email: 'akhan@examplecapital.com', custom_field_hourly_cost_rate: 140 },
 ];
+const employeePayees = [];
 const sent = { jes: [] };
 const fake = http.createServer((req, res) => {
   let body = [];
@@ -42,7 +43,7 @@ const fake = http.createServer((req, res) => {
     if (url.pathname === '/coa/api/tag') return json(200, { results: tags[url.searchParams.get('group')] || [] });
     // Like Campfire: no account_type = balance-sheet accounts only.
     if (url.pathname === '/coa/api/account/balance-sheet') return json(200, { results: url.searchParams.has('account_type') ? accounts.filter((a) => a.number >= '6') : accounts.filter((a) => a.number < '6') });
-    if (url.pathname === '/coa/api/vendor') return json(200, { results: url.searchParams.get('vendor_type') === 'vendor' ? vendors : [] });
+    if (url.pathname === '/coa/api/vendor') { const type = url.searchParams.get('vendor_type'); return json(200, { results: type === 'vendor' ? vendors : type === 'employee' ? employeePayees : [] }); }
     if (url.pathname === '/coa/api/journal_entry' && req.method === 'POST') { const je = { id: 8800 + sent.jes.length, ...JSON.parse(body) }; sent.jes.push(je); return json(201, je); }
     res.statusCode = 404; res.end();
   });

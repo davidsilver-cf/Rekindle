@@ -411,24 +411,37 @@ export async function listCustomers({ fresh = false } = {}) {
   return all;
 }
 
-// Employees, for billing back time: Campfire vendors (how employees appear,
-// e.g. for expense reimbursements), with the Hourly Cost Rate custom field.
+// Employees, for billing back time: Campfire payees of type Employee (EMP-…),
+// with the Hourly Cost Rate custom field and their email. Vendor payees are
+// read too, for firms that keep employees as vendors (e.g. for reimbursements);
+// when a person is both, their Employee record wins.
 let employeesCache = null;
-export async function listEmployees({ rateField = 'custom_field_hourly_cost_rate', fresh = false } = {}) {
-  if (!fresh && employeesCache && employeesCache.field === rateField && employeesCache.at > Date.now() - 300_000) return employeesCache.rows;
+async function payeesOfType(type, rateField) {
   const limit = 200;
   const all = [];
   for (let offset = 0; offset < 20_000; offset += limit) {
-    const page = await request('/coa/api/vendor', { vendor_type: 'vendor', limit, offset });
+    const page = await request('/coa/api/vendor', { vendor_type: type, limit, offset });
     const rows = Array.isArray(page) ? page : page.results || [];
-    all.push(...rows.filter((v) => !v.is_deleted && (v.vendor_type || 'vendor') === 'vendor' && v.status !== 'INACTIVE').map((v) => ({
+    all.push(...rows.filter((v) => !v.is_deleted && (v.vendor_type || type) === type && v.status !== 'INACTIVE').map((v) => ({
       id: v.id,
+      type,
       name: v.name || v.display_name || v.company_name || '',
       email: (v.email || v.contact_email || v.billing_email || '').trim().toLowerCase() || null,
       rate: v[rateField] == null || v[rateField] === '' ? null : Number(v[rateField]),
     })));
     if (rows.length < limit) break;
   }
+  return all;
+}
+export async function listEmployees({ rateField = 'custom_field_hourly_cost_rate', fresh = false } = {}) {
+  if (!fresh && employeesCache && employeesCache.field === rateField && employeesCache.at > Date.now() - 300_000) return employeesCache.rows;
+  const employees = await payeesOfType('employee', rateField).catch((err) => { if (![400, 404].includes(err.status)) throw err; return []; });
+  const vendors = await payeesOfType('vendor', rateField);
+  const key = (p) => p.email || `name:${String(p.name).trim().replace(/\s+/g, ' ').toLowerCase()}`;
+  // An Employee record wins; a vendor with the same email (or, without one, name) is the same person.
+  const seen = new Set(employees.map(key));
+  const named = new Set(employees.map((p) => String(p.name).trim().replace(/\s+/g, ' ').toLowerCase()));
+  const all = [...employees, ...vendors.filter((v) => !seen.has(key(v)) && !(named.has(String(v.name).trim().replace(/\s+/g, ' ').toLowerCase()) && !v.email))];
   employeesCache = { at: Date.now(), field: rateField, rows: all };
   return all;
 }

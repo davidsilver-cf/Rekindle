@@ -24,7 +24,7 @@ export const FIELDS = [
   { area: 'Time billing', path: 'time.recoveryAccountId', label: 'Time recovery account ID', required: false, find: { account: 'recovery' }, hint: 'The contra account under salaries that posting time credits.' },
   { area: 'Time billing', path: 'time.categoryTagId', label: 'Professional Time tag', required: false, find: { tag: 'Professional Time', in: 'tagGroups.rechargeCategory' }, hint: 'In Recharge Category.' },
   { area: 'Time billing', path: 'time.entityId', label: 'Entity time is booked in', required: false, find: { entity: true }, hint: 'Campfire entity ID.' },
-  { area: 'Time billing', path: 'time.rateField', label: 'Hourly Cost Rate field on vendors', required: false, text: true, hint: 'The vendor custom field\'s key, e.g. custom_field_hourly_cost_rate.' },
+  { area: 'Time billing', path: 'time.rateField', label: 'Hourly Cost Rate field on payees', required: false, text: true, hint: 'The payee custom field\'s key, e.g. custom_field_hourly_cost_rate.' },
 ];
 export const SETTINGS_KEY = 'workspace';
 
