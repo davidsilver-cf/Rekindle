@@ -43,10 +43,19 @@ export function readSession(value, now = Date.now(), kind = undefined) {
 // the server's origin check instead.
 // Set from inside Campfire's frame, the cookie is also Partitioned: browsers
 // that block third-party cookies still keep it, just for Rekindle-in-Campfire.
+// Set-Cookie values for the session (an array: pass it whole as Set-Cookie).
+// Over HTTPS the session is always a partitioned cookie, so Rekindle's own
+// site and Rekindle inside Campfire each keep their own sign-in. An older
+// unpartitioned session cookie is cleared: browsers send it inside Campfire
+// too, where it would win over the person Campfire signed in (e.g. the
+// access-token admin instead of the deal's approver).
 export function sessionCookie(value, req, maxAge = TTL_SECONDS) {
   const https = req.headers['x-forwarded-proto'] === 'https';
-  const framed = req.headers['sec-fetch-dest'] === 'iframe';
-  return `${SESSION_COOKIE}=${value}; HttpOnly; ${https ? `SameSite=None; Secure${framed ? '; Partitioned' : ''}` : 'SameSite=Lax'}; Path=/; Max-Age=${maxAge}`;
+  if (!https) return [`${SESSION_COOKIE}=${value}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAge}`];
+  return [
+    `${SESSION_COOKIE}=${value}; HttpOnly; SameSite=None; Secure; Partitioned; Path=/; Max-Age=${maxAge}`,
+    `${SESSION_COOKIE}=; HttpOnly; SameSite=None; Secure; Path=/; Max-Age=0`,
+  ];
 }
 
 export function cookieValue(req, name) {

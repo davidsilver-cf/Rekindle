@@ -565,7 +565,7 @@ async function handle(req, res) {
       }
       const store = await getStore();
       await store.audit(who.email, 'sign_in', { via: 'google' });
-      res.writeHead(303, { Location: linkPending(req) ? '/link/finish' : '/', 'Set-Cookie': [sessionCookie(makeSession({ ...who, via: 'google' }), req), clear] });
+      res.writeHead(303, { Location: linkPending(req) ? '/link/finish' : '/', 'Set-Cookie': [...sessionCookie(makeSession({ ...who, via: 'google' }), req), clear] });
       return res.end();
     } catch (err) {
       console.log(JSON.stringify({ event: 'login_error', error: err.message }));
@@ -692,7 +692,7 @@ async function handle(req, res) {
       } else {
         await store.audit(who.email, 'sign_in', { via: 'campfire' });
       }
-      const session = who.fromSession ? [] : [sessionCookie(makeSession({ email: who.email, name: who.name, via: 'campfire' }), req)];
+      const session = who.fromSession ? [] : sessionCookie(makeSession({ email: who.email, name: who.name, via: 'campfire' }), req);
       res.writeHead(303, { Location: purpose === 'login' && linkPending(req) ? '/link/finish' : to, 'Set-Cookie': [...session, clear] });
       return res.end();
     } catch (err) {

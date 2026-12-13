@@ -117,9 +117,14 @@ test('stamping selected lines only changes those lines', async () => {
   assert.deepEqual(tags(9337492), [1027811, 1027943, 1028616]); // Employees Only untouched
 });
 
-test('session cookie: SameSite=None over HTTPS, Partitioned when set inside a frame, Lax over plain HTTP', async () => {
+test('session cookie: partitioned over HTTPS (in Campfire or not) with the old unpartitioned one cleared, Lax over plain HTTP', async () => {
   const { sessionCookie } = await import('../src/session.js');
-  assert.match(sessionCookie('v', { headers: { 'x-forwarded-proto': 'https' } }), /SameSite=None; Secure; Path/);
-  assert.match(sessionCookie('v', { headers: { 'x-forwarded-proto': 'https', 'sec-fetch-dest': 'iframe' } }), /SameSite=None; Secure; Partitioned/);
-  assert.match(sessionCookie('v', { headers: {} }), /SameSite=Lax/);
+  for (const headers of [{ 'x-forwarded-proto': 'https' }, { 'x-forwarded-proto': 'https', 'sec-fetch-dest': 'iframe' }]) {
+    const [set, clear] = sessionCookie('v', { headers });
+    assert.match(set, /^rekindle_session=v; HttpOnly; SameSite=None; Secure; Partitioned; Path=\/; Max-Age=\d+$/);
+    assert.equal(clear, 'rekindle_session=; HttpOnly; SameSite=None; Secure; Path=/; Max-Age=0');
+  }
+  const plain = sessionCookie('v', { headers: {} });
+  assert.equal(plain.length, 1);
+  assert.match(plain[0], /SameSite=Lax/);
 });
