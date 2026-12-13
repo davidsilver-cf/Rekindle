@@ -467,9 +467,15 @@ async function handle(req, res) {
     const back = url.searchParams.get('back') || '/';
     const to = /^\/(?!\/)[^\s]*$/.test(back) ? back : '/';
     const https = req.headers['x-forwarded-proto'] === 'https';
-    const attrs = `HttpOnly; Path=/; ${https ? `SameSite=None; Secure${req.headers['sec-fetch-dest'] === 'iframe' ? '; Partitioned' : ''}` : 'SameSite=Lax'}`;
+    // Over HTTPS the choice is always a partitioned cookie: Rekindle's own site
+    // and Rekindle inside Campfire each keep their own, so a choice made on one
+    // can't override the other. An older unpartitioned cookie (from before
+    // this) is cleared, because browsers send it inside Campfire too, where it
+    // would win over the new choice.
+    const attrs = `HttpOnly; Path=/; ${https ? 'SameSite=None; Secure; Partitioned' : 'SameSite=Lax'}`;
     const cookie = set === 'light' || set === 'dark' ? `${THEME_COOKIE}=${set}; ${attrs}; Max-Age=31536000` : `${THEME_COOKIE}=; ${attrs}; Max-Age=0`;
-    return redirect(res, to, { 'Set-Cookie': cookie });
+    const cookies = https ? [cookie, `${THEME_COOKIE}=; HttpOnly; Path=/; SameSite=None; Secure; Max-Age=0`] : [cookie];
+    return redirect(res, to, { 'Set-Cookie': cookies });
   }
 
   // Signed in from Campfire before linking: pick up a link made since.

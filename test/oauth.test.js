@@ -283,6 +283,15 @@ test('appearance: /theme remembers light or dark, Auto (the default) clears it, 
   const cleared = await fetch(`${base}/theme?set=campfire&back=//evil.example`, { redirect: 'manual' });
   assert.equal(cleared.headers.get('location'), '/');
   assert.match(cleared.headers.get('set-cookie'), /Max-Age=0/);
+  // Over HTTPS (Render), inside Campfire or not: a partitioned choice, and the
+  // old unpartitioned cookie cleared so it can't win inside Campfire.
+  const framed = await fetch(`${base}/theme?set=light&back=/login`, { redirect: 'manual', headers: { 'x-forwarded-proto': 'https', 'sec-fetch-dest': 'iframe' } });
+  const set = framed.headers.getSetCookie();
+  assert.equal(set.length, 2);
+  assert.match(set[0], /^rekindle_theme=light; HttpOnly; Path=\/; SameSite=None; Secure; Partitioned; Max-Age=31536000$/);
+  assert.match(set[1], /^rekindle_theme=; HttpOnly; Path=\/; SameSite=None; Secure; Max-Age=0$/);
+  const top = (await fetch(`${base}/theme?set=dark&back=/login`, { redirect: 'manual', headers: { 'x-forwarded-proto': 'https' } })).headers.getSetCookie();
+  assert.match(top[0], /Partitioned/);
 });
 
 test('Link my account: an unlinked Campfire user links once by signing in, then has their own rights inside Campfire', async () => {
