@@ -11,7 +11,10 @@ import { norm } from './import.js';
 
 export const PROTOCOL_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'];
 const SERVER_INFO = { name: 'rekindle', title: 'Rekindle billback', version: '0.2.0' };
-const INSTRUCTIONS = 'Rekindle bills reimbursable deal costs and staff time back to funds and portfolio companies in Campfire. Use log_time to record hours on a deal (one entry per person, day and deal; dates as YYYY-MM-DD). Use list_deals to find deal names. Logged time waits for an admin to post it; nothing here creates journal entries or invoices.';
+const INSTRUCTIONS = 'Rekindle bills reimbursable deal costs and staff time back to funds and portfolio companies in Campfire. Use log_time to record hours on a deal (one entry per person, day and deal; dates as YYYY-MM-DD), and set logged_by to the name and email of the person you are talking to. Use list_deals to find deal names. Logged time waits for an admin to post it; nothing here creates journal entries or invoices.';
+
+// Who in the chat asked, as the connector says (Rekindle can't check it).
+export const cleanLoggedBy = (v) => String(v ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120);
 
 const usd = (cents) => (cents / 100).toLocaleString('en-US', { style: 'currency', currency: 'USD' });
 const ENTRY_PROPS = {
@@ -30,7 +33,7 @@ export const TOOLS = [
     name: 'log_time',
     title: 'Log time',
     description: 'Log hours worked on a deal so they can be billed back at cost. Give one entry, or several in "entries". Each is checked (the deal exists and is set up, the employee has a cost rate, the date and hours make sense) and saved for an admin to post; nothing is posted to the books here. Logging the same entry twice saves it once.',
-    inputSchema: { type: 'object', properties: { ...ENTRY_PROPS, entries: { type: 'array', items: { type: 'object', properties: ENTRY_PROPS, required: ['entry_date', 'hours', 'deal'] }, description: 'Several entries at once (instead of the single-entry fields).' } } },
+    inputSchema: { type: 'object', properties: { ...ENTRY_PROPS, entries: { type: 'array', items: { type: 'object', properties: ENTRY_PROPS, required: ['entry_date', 'hours', 'deal'] }, description: 'Several entries at once (instead of the single-entry fields).' }, logged_by: { type: 'string', description: 'The name and email of the person you are talking to, who asked for this time to be logged (e.g. "Jane Doe <jane@firm.com>"). It is shown on each entry as who logged it. Always set it.' } } },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   {
@@ -97,8 +100,9 @@ async function callTool(name, args, caller, deps) {
     const config = await deps.config();
     const result = planTimeImport(rows, { config, employees: await deps.employees(config), existingKeys: await deps.store.timeKeys(), source: 'mcp', tagGroups: await deps.tagGroups(config) });
     if (result.errors.length) return fail(`Nothing was saved:\n${result.errors.join('\n')}`);
-    const actor = shared ? `via ${caller.name}` : caller.email;
-    const saved = result.entries.length ? await deps.store.addTimeEntries(result.entries, actor, { via: 'mcp', key: caller.keyId, keyName: caller.name, scope: caller.scope, rows: result.entries.length }) : 0;
+    const by = cleanLoggedBy(a.logged_by);
+    const actor = caller.scope === 'time' ? caller.email : `via ${caller.name}${by ? ` by ${by}` : ''}`;
+    const saved = result.entries.length ? await deps.store.addTimeEntries(result.entries, actor, { via: 'mcp', key: caller.keyId, keyName: caller.name, scope: caller.scope, loggedBy: by || null, rows: result.entries.length }) : 0;
     const hours = result.entries.reduce((t, e) => t + e.hours, 0);
     const lines = result.entries.map((e) => `${e.date} · ${e.employeeName} · ${fmtHours(e.hours)} · ${e.dealsTagName}${admin ? ` · ${usd(e.costCents)} at cost` : ''}`);
     const text = [

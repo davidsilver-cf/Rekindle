@@ -30,7 +30,7 @@ import { planImport, templateCsv, readUpload, looksLikeExcel, resolveCreated } f
 import { planTimeImport, timeTemplateCsv, importTagGroups, timeBills, timeSettings, settingsProblems, startTimePost, prepareTimePost } from './time.js';
 import { listEmployees, listTagGroups, listAccounts } from './campfire.js';
 import { callerFor, keyFrom, newKey, SCOPES } from './apikeys.js';
-import { handleMessage } from './mcp.js';
+import { handleMessage, cleanLoggedBy } from './mcp.js';
 import { FIELDS, setupCheck, findInCampfire, readSettingsForm, SETTINGS_KEY } from './workspace.js';
 import { SESSION_COOKIE, makeSession, readSession, sessionCookie, cookieValue, isAdmin, allowedToSignIn, allowedWorkspace, linkedEmail, LINK_COOKIE, makeLinkToken, readLinkToken, isUnlinkedCampfireUser, setSettingsAdmins, envAdmins } from './session.js';
 import { googleConfigured, startLogin, finishLogin } from './google.js';
@@ -1029,7 +1029,8 @@ async function handle(req, res) {
     try { employees = await loadEmployees(config); } catch (err) { return send(res, 502, { error: `Couldn't read employees (vendors) from Campfire: ${err.message}` }, 'application/json'); }
     const result = planTimeImport(Array.isArray(list) ? list : [], { config, employees, existingKeys: await store.timeKeys(), source, tagGroups: await loadTimeTagGroups(config) });
     if (result.errors.length) return send(res, 400, { saved: 0, errors: result.errors, warnings: result.warnings }, 'application/json');
-    const actor = caller.scope === 'shared' ? `via ${caller.name}` : caller.email;
+    const by = cleanLoggedBy(Array.isArray(body) ? '' : body?.logged_by);
+    const actor = caller.scope === 'shared' || (caller.scope === 'admin' && caller.keyId && by) ? `via ${caller.name}${by ? ` by ${by}` : ''}` : caller.email;
     const added = result.entries.length ? await store.addTimeEntries(result.entries, actor, { via: 'api', source, key: caller.keyId, rows: result.entries.length }) : 0;
     console.log(JSON.stringify({ event: 'time_imported', via: 'api', source, added, duplicates: result.duplicates }));
     return send(res, 200, { saved: added, skippedAlreadyImported: result.duplicates, warnings: result.warnings, ...(caller.scope === 'admin' ? { costCents: result.entries.reduce((t, e) => t + e.costCents, 0) } : {}) }, 'application/json');

@@ -205,6 +205,12 @@ test('a shared connector key (Ember) logs anyone\'s time, always told whose, hou
   assert.equal((await call(key, 'unbilled_by_deal', {})).isError, true);
   // The Time screen says who it's for and that it came via Ember.
   assert.match(await (await get('/time')).text(), /Aisha Khan<div class="small muted">akhan@examplecapital.com<\/div><div class="small muted">Logged via Ember<\/div>/);
+  // Ember says who asked: shown as "Logged via Ember by …" (Rekindle can't check it).
+  const tools2 = (await rpc(key, 'tools/list')).body.result.tools;
+  assert.ok(tools2.find((t) => t.name === 'log_time').inputSchema.properties.logged_by);
+  const ea = await call(key, 'log_time', { entry_date: '2026-12-13', hours: 0.5, deal: 'Fund I', employee_email: 'jsmith@examplecapital.com', description: 'EA logged with name', logged_by: 'Pat Lee <pat@examplecapital.com>\n' });
+  assert.ok(!ea.isError, ea.content[0].text);
+  assert.match(await (await get('/time')).text(), /Logged via Ember by Pat Lee &lt;pat@examplecapital.com&gt;<\/div>/);
   // The time API: same rules, no costs back.
   const api = await (await fetch(`${base}/api/time`, { method: 'POST', headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ entries: [{ entry_date: '2026-12-12', hours: 1, deal: 'Fund I', employee_email: 'akhan@examplecapital.com' }] }) })).json();
   assert.equal(api.saved, 1);
