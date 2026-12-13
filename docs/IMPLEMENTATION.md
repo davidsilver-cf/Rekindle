@@ -2,7 +2,7 @@
 
 # Rekindle Implementation Guide
 
-December 7, 2026 · David Silver · See also the [Roadmap](ROADMAP.md)
+December 12, 2026 · David Silver · See also the [Roadmap](ROADMAP.md)
 
 ## Overview
 
@@ -42,6 +42,8 @@ A deal sent back goes to AP to fix the bill, then returns for approval; Expense 
 
 **Expensed customers (for example the management company).** A share billed to a customer with the **Expensed** box ticked isn't invoiced; it's reclassed. Example: a $10,000 legal bill split 30 / 30 / 30 / 10 across Funds I, II, III and the management company invoices $3,000 to each fund, and the management company's $1,000 goes straight to Reclass: no approval, Dr the Legal expense account / Cr 13190 for $1,000, with the line's tags and **Billback Customer = the management company**. Billback statuses stay the same: the line stays Pending or Allocated Pending Invoice until both its invoices and its reclass are done, then becomes **Billed**. A line billed 100% to the management company (a Deal or Fund deal) is treated like an Expense line: To be expensed, then Expensed.
 
+**Time.** Rekindle also bills back staff time, **at cost**. Hours come in from any source: a CSV export from whatever timesheet tool the firm uses (or none), or the time API (`POST /api/time`) for tools and agents that can send them directly. Each entry is valued at the employee's **Hourly Cost Rate**, a custom field on their Campfire vendor record; the rate is saved on the entry, so a later raise doesn't change time already imported. An admin posts the entries in one journal entry: Dr 13190 Unbilled Receivable / Cr the **time recovery account** (a contra account under salaries), each line tagged with its deal, the **Professional Time** Recharge Category and any other tags from the file. From then on time is a line like any expense: split by the deal's owners on the day the work was done, approved with the deal, and invoiced (or reclassed, for an Expense deal). Net effect: comp on the P&L drops by what's recovered, and the receivable clears when the invoice posts.
+
 **What Rekindle never does.** It never changes amounts, accounts or a Billing Type someone set, never bills a share twice (each line share is reserved in its database before an invoice is created), and writes nothing to Campfire until writing is switched on.
 
 ## Before you start
@@ -59,6 +61,7 @@ Collect these from the customer before touching Campfire; the deal list is what 
 | Invoice branding | from name, address, remit-to, terms, footer | The PDF |
 | Payment instructions | bank name, account name, routing and account numbers | The PDF's Payment Information box |
 | Who uses Rekindle, and who are admins | finance team emails | Sign-in and permissions |
+| If billing back time: each employee's hourly cost rate, and the account comp recoveries credit | Jordan Smith $185/hr; 6090 Salary Recoveries | Time (cost rates, the time journal entry) |
 
 Also confirm two decisions with the controller:
 
@@ -85,7 +88,11 @@ Set up the account, tags, field and product Rekindle reads, then note each one's
 4. **Product.** Create **Reimbursable Item** (Products and Services). Set **Invoice Credit Account** = 13190 Unbilled Receivable, and untick **Recognize Revenue** and **MRR item**. Note its number (for example 699767), not its long ID.
 5. **Expense accounts.** Decide which expense account each Recharge Category's unbilled costs move to when a deal cost isn't billed back (for example Legal → 6100 Legal expense). You'll set these in Rekindle on Settings → Reclass accounts, where **Fill by name** sets every unset category to the expense account tagged with it or named the same (review them after).
 6. **Payment instructions.** For each entity that invoices (Settings → Entities → the entity → **Invoice**), enter the payment instructions in **Invoice Message**, one item per line. Rekindle prints it, line breaks and all, in a **Payment Information** box on the PDF between the invoice summary and the supporting detail, and puts it on the Campfire invoice's message. Leave it blank and the box is left off.
-7. **AP process.** Make sure AP codes reimbursable lines to 13190 with a Deals tag, a Recharge Category, and Billback Status = Pending.
+7. **Time (if billing back time).**
+   - On vendors, a **Number** custom field named **`hourly_cost_rate`** (label "Hourly Cost Rate"). Each employee needs a vendor record (the one reimbursements use is fine) with their **email** and their loaded hourly cost. Rekindle matches time to employees by email, or by exactly the same name.
+   - A **Professional Time** tag in the Recharge Category tag group (note its ID). It labels time on the invoice and the PDF, and in Reclass it maps to the account time on an Expense deal moves to (usually the salaries account the recovery account sits under).
+   - A **time recovery account**: a contra-expense account under salaries, for example 6090 Salary Recoveries. Posting time credits it. Note its ID, and the ID of 13190.
+8. **AP process.** Make sure AP codes reimbursable lines to 13190 with a Deals tag, a Recharge Category, and Billback Status = Pending.
 
 Update `config/rekindle.json` in the repo with the customer's tag group IDs, Billback Status tag IDs, account number and invoice branding. To find the IDs, ask Claude to read them through the Campfire connector.
 
@@ -104,6 +111,8 @@ Render runs Rekindle from the GitHub repo; the `render.yaml` blueprint sets up t
    | `REKINDLE_ALLOWED_DOMAIN` | the firm's email domain |
    | `REKINDLE_WRITE` | leave unset (off) until Step 4 |
    | `CAMPFIRE_API_KEY` | optional fallback; see Step 3 |
+   | `REKINDLE_TIME_RECOVERY_ACCOUNT_ID`, `REKINDLE_TIME_CATEGORY_TAG_ID` | if billing back time: the recovery account's ID and the Professional Time tag's ID |
+   | `REKINDLE_UNBILLED_ACCOUNT_ID`, `REKINDLE_TIME_ENTITY_ID` | if billing back time: 13190's ID and the entity that books time (defaults in `config/rekindle.json`) |
 4. **Check it.** Open `https://<service>.onrender.com/health`. Expect `"ok": true`, `"database": true` and `"write": false`.
 
 Never paste keys, secrets or the database URL into chat, email or the repo. They go only into Render's Environment tab.
@@ -161,6 +170,7 @@ Add these on the app. Space the **Order** values by 10 so they appear in workflo
 | Navigation | Billback Queue | Under Rekindle | `https://<host>/` | 20 |
 | Navigation | Deals | Under Rekindle | `https://<host>/deals` | 30 |
 | Navigation | Allocations | Under Rekindle | `https://<host>/allocations` | 40 |
+| Navigation | Time | Under Rekindle (admins only; shows cost rates) | `https://<host>/time` | 45 |
 | Navigation | Reclass | Under Rekindle | `https://<host>/reclass` | 50 |
 | Navigation | Approvals | Under Rekindle | `https://<host>/approvals` | 60 |
 | Navigation | Invoices | Under Rekindle | `https://<host>/invoices` | 70 |
@@ -196,6 +206,10 @@ Run one real bill end to end with writing switched on before handing over; it ca
 
 **Import deals and splits from a CSV file.** To set up many deals at once, or load a firm's allocation schedule, admins press **Import** on **Deals**. **Download template** gives the columns, with example rows using the workspace's own names: **Deal**, **Billing type**, **Billback customer**, **%**, **$ amount**, **Effective from**, **Effective to**, **Approver** and **Customer email**. Put one row per owner. A Deal or Fund deal takes one row with its billback customer (% blank or 100). An Allocation deal takes one row per owner and period, with a % or a $ amount and the dates it's in force (blank = from the start, or open-ended); Billing type can be left blank on its rows. An Expense deal takes one row with no customer. Approver is optional; blank leaves the deal's approver as it is. Upload the CSV, or copy the cells from Excel and paste them. Dates can be YYYY-MM-DD or M/D/YYYY. Deals and billback customers are matched by name, ignoring case and spacing. **A deal or billback customer not found is new:** on save Rekindle creates its Deals tag, or for a new company its Campfire customer and linked Billback Customer tag (with **Customer email** as its billing email, if given), just as **New deal** does. Anything that already exists in Campfire under the same name is reused, so nothing is duplicated. **Preview** shows each deal's setup now, what the file sets, and whether it's **New deal**, **New setup**, **Changed** or **No change**. It lists everything that will be created in Campfire, and warns when a new name looks like a misspelling of an existing deal or customer. It lists every problem by row: missing or bad billing types, customers, dates or percentages, a Deal or Fund with more than one row, and periods that don't total 100% (which catches overlapping periods). These are the same checks as the Deals screen. Nothing is saved unless the whole file checks out. Creating records in Campfire needs writing on (`REKINDLE_WRITE`), and you tick a box to confirm it. **Save** re-checks the file, creates the new deals and companies in Campfire, then saves the setup in one go: each deal in the file has its setup and owners replaced (a deal using a saved allocation switches to its own split), deals not in the file are left alone, and every change goes to the audit log. Excel files (.xlsx) aren't read directly yet: save as CSV first.
 
+**Billing back time.** On **Time**, admins press **Import time**. **Download template** gives the columns: **entry_date**, **employee_email** (or **employee_name**), **hours**, **deal**, **description**, optional **external_id** (the entry's ID in the tool it came from), and one optional column per tag group in the workspace (Class, Location, …; not Deals, Billback Status, Billback Customer, Recharge Category or Billing Group, which Rekindle sets). Column names are matched loosely, so most timesheet exports work after renaming a column or two. One row per person, day and deal; hours up to two decimals. Deals are matched by name and must already exist and be set up (time never creates a deal). **Preview** values every row at the employee's rate and lists every problem by row: unknown deal or employee, no Hourly Cost Rate, a tag not in its group, bad dates or hours. Nothing is saved unless the whole file checks out. Rows already imported are skipped (by external_id, or by the row's own date, employee, deal, hours and description), so uploading a longer export again only adds what's new. Then tick entries, pick the journal entry date and **Post selected**; the confirmation shows the entry by deal before anything is posted. Entries imported by mistake can be deleted until they're posted.
+
+**The time API.** Other tools and agents can send time to `POST /api/time` with `Authorization: Bearer <REKINDLE_ADMIN_TOKEN>` and a JSON body: `{"source": "harvest", "entries": [{"entry_date": "2026-12-09", "employee_email": "pat@firm.com", "hours": 1.5, "deal": "Project Falcon", "description": "Lender call", "external_id": "H-123", "Class": "Private Equity"}]}`. It runs the same checks as the CSV import and answers with what was saved, what was skipped as already imported, and every problem. Entries arrive ready to post; a person still posts them.
+
 **Test with one bill.** Enter a test bill with a few 13190 lines across a Deal, a Fund and an Allocation deal, then:
 
 - [ ] Billback Queue shows the lines, with no exceptions
@@ -210,6 +224,7 @@ Run one real bill end to end with writing switched on before handing over; it ca
 - [ ] Set every Recharge Category's account on Settings → Reclass accounts; reclass a test Expense line and check the JE (Dr expense / Cr 13190, with tags) and that the line shows Expensed
 - [ ] Tick **Expensed** on the management company; on a split that includes it, check its share is on Reclass (not Invoices) and that the JE carries Billback Customer = the management company
 - [ ] The bill and invoice panels show inside Campfire, and the navigation opens Rekindle already signed in
+- [ ] Time (if used): import the template with two employees on a Deal and an Allocation deal; post it; the JE is Dr 13190 / Cr the recovery account with deal, Professional Time and the file's tags; the entries show on the Billback Queue as TIME-…; after approval the invoice carries them at cost and Time shows them **Billed**
 
 **Go live.**
 
@@ -231,6 +246,7 @@ The finance team's routine is: clear exceptions on the Billback Queue, get deals
 | Allocations | Saved allocations: owners with $ and %, splits over time, the deals using each | Create one, change its split from a date, edit, or delete one that no deal uses and that has never split an invoiced or reclassed line (admins) |
 | Approvals | The run grouped by deal, with each deal's total and status | Approvers **Approve** or **Send back** with a note; click a line count to see the lines |
 | Invoices | What each billback customer owes, and its approval status: **Approved · ready**, **Approved lines ready** (some deals still pending; the amount waiting is shown and each deal links to Approvals) or **Waiting for approval** (nothing approved yet, can't be invoiced). Click a customer for the **preview**: every line, with lines from unapproved deals marked **Pending approval**; **Total due** counts only approved lines, and **Amount pending approval** shows the rest | Filter by **Billing group** to invoice one group's deals at a time; download a draft PDF; tick customers, set the **Invoice date** (today by default; can be backdated) and **Create selected**; Invoice history, Retry, Re-apply tags |
+| Time | Hours imported, posted and billed, with each entry's cost rate and journal entry (admins only) | **Import time** from a CSV; tick entries and **Post selected**; delete entries imported by mistake; resolve a post Rekindle couldn't confirm |
 | Reclass | Expense lines, and expensed customers' shares (for example "5% for Management Co of $12,000"), waiting to move off 13190, and Reclass history | Tick lines, pick the JE date, **Reclass selected**, confirm; Retry or resolve a run that didn't finish |
 | Settings | The Campfire connection, admins, reclass accounts, people linked from Campfire | Connect or disconnect; add or remove admins; unlink people (admins) |
 
@@ -242,11 +258,12 @@ Inside Campfire's own records:
 **Month-end routine**
 
 1. Billback Queue: check Exceptions is 0. A deal tag that **needs setup** links straight to its setup.
-2. Click **Review for approval**; each approver approves their deals.
-3. Invoices: create invoices for the customers you're ready to bill (each invoice carries only approved deals' lines; the confirmation page lists what's left off) and check the totals against the queue. To invoice one Billing group at a time (for example Fund deals separately from Deal deals), pick it in the **Billing group** filter first: amounts and invoices then include only that group's deals, and the rest wait for their own invoices. Set the **Invoice date** first if they should be dated earlier (for example month-end); the due date follows the terms from that date, and the confirmation page flags a backdated date so you can check the period isn't locked.
-4. Reclass: post the month's Expense lines and expensed shares (date it month-end if you close that way).
-5. Check Invoice history and Reclass history are all **Complete**.
-6. Dashboard: review **Unbilled over 90 days** and past-due invoices, and export the By deal table if the controller wants it for the close file.
+2. Time: import the period's hours and **Post** them, so they're approved and invoiced with the deals' expenses.
+3. Click **Review for approval**; each approver approves their deals.
+4. Invoices: create invoices for the customers you're ready to bill (each invoice carries only approved deals' lines; the confirmation page lists what's left off) and check the totals against the queue. To invoice one Billing group at a time (for example Fund deals separately from Deal deals), pick it in the **Billing group** filter first: amounts and invoices then include only that group's deals, and the rest wait for their own invoices. Set the **Invoice date** first if they should be dated earlier (for example month-end); the due date follows the terms from that date, and the confirmation page flags a backdated date so you can check the period isn't locked.
+5. Reclass: post the month's Expense lines and expensed shares (date it month-end if you close that way).
+6. Check Invoice history and Reclass history are all **Complete**.
+7. Dashboard: review **Unbilled over 90 days** and past-due invoices, and export the By deal table if the controller wants it for the close file.
 
 **Fixing exceptions**
 
@@ -266,6 +283,12 @@ Inside Campfire's own records:
 | **Import** lists a deal or company as new when it isn't | Its name doesn't match the existing one (case and spacing are ignored, other differences aren't). Fix the spelling in the file; the preview's warnings point out likely misspellings |
 | **Import**: "Campfire refused part of this" | Nothing was saved in Rekindle. Whatever was already created in Campfire is listed, kept, and reused when you upload the file again. Check the app's Tags and Customers permissions (Step 3b) |
 | **Import** says creating needs writing on | The file has new deals or companies. Turn writing on (`REKINDLE_WRITE`), or remove those rows |
+| Time import: "no Campfire vendor for …" | The employee has no vendor record, or it has no email and a different name | Add the vendor (or its email) in Campfire; Rekindle re-reads vendors on every preview |
+| Time import: "… has no Hourly Cost Rate" | The vendor's `hourly_cost_rate` field is blank | Enter it on the vendor record |
+| Time import: "no Class tag called …" | The value isn't a tag in that group (case and spacing are ignored) | Fix the spelling, or create the tag in Campfire |
+| Time import: no tag group columns in the template | Rekindle couldn't list the tag groups (Render's Logs show `tag_groups_failed`) | Check the app's Tags permission; the import still works without them |
+| Time: "Before time can be posted" | The recovery account, 13190's ID, the entity or the Professional Time tag isn't set | Set the Render variables in Step 2 |
+| Time history: **Check Campfire** | Rekindle couldn't tell whether the time JE posted | Search Campfire for the `RK-TM-…` reference; **It was posted** (with its ID) or **It wasn't posted** |
 | **Import**: "That looks like an Excel file" | In Excel, use **File › Save As › CSV**, or copy the cells and paste them on the Import page |
 
 ## Troubleshooting
@@ -332,6 +355,10 @@ Most problems show as a red banner in Rekindle or a line in Render's **Logs**; m
 | `REKINDLE_FRAME_ANCESTORS` | Optional | Sites allowed to show Rekindle in a frame (default: Campfire) |
 | `CAMPFIRE_APP_URL` | Optional | Campfire's web address for links to invoices and journal entries; default `https://app.meetcampfire.com` |
 | `REKINDLE_DEMO` | Optional | `true` shows the test bill instead of live data |
+| `REKINDLE_TIME_RECOVERY_ACCOUNT_ID` | For time | The account posting time credits (contra account under salaries) |
+| `REKINDLE_TIME_CATEGORY_TAG_ID` | For time | The Professional Time tag in Recharge Category |
+| `REKINDLE_UNBILLED_ACCOUNT_ID` | For time | 13190's Campfire ID (default in `config/rekindle.json`) |
+| `REKINDLE_TIME_ENTITY_ID` | For time | The entity time is booked in (default in `config/rekindle.json`) |
 
 **Addresses on the Rekindle service**
 
@@ -344,5 +371,7 @@ Most problems show as a red banner in Rekindle or a line in Render's **Logs**; m
 | `/campfire/panel/bill/<id>`, `/campfire/panel/invoice/<id>` | Panels inside Campfire |
 | `/webhooks/campfire` | Bill webhook |
 | `/deals/import`, `/deals/import/template.csv` | Import deal setup and splits from a CSV file, and its template (admins) |
+| `/time`, `/time/import`, `/time/import/template.csv` | Time entries, the time import and its template (admins) |
+| `POST /api/time` | Time entries as JSON from other tools and agents (bearer token) |
 
 **Test workspace IDs** (David Silver - Rekindle, entity 57560), as a worked example for `config/rekindle.json`: tag groups Deals 46588, Recharge Category 46589, Billback Status 46610, Billback Customer 46612, Class 47704; Billback Status Pending 1027943, Allocated Pending Invoice 1027946, Billed 1027947; account 13190 = 1484989; Reimbursable Item product 699767. A new customer's IDs will differ.
