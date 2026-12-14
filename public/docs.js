@@ -39,6 +39,57 @@
     return lists[k];
   }
   function isImage(f) { return /^image\//i.test(f.type || '') || /\.(png|jpe?g|gif|webp)$/i.test(f.name || ''); }
+  function isPdf(f) { return /pdf/i.test(f.type || '') || /\.pdf$/i.test(f.name || ''); }
+
+  // PDFs are drawn with PDF.js (shipped with Rekindle): Chrome won't run its
+  // own PDF viewer inside Campfire's frame ("This page has been blocked").
+  var pdfLib = null;
+  function pdfjs() {
+    if (!pdfLib) {
+      pdfLib = import('/static/pdfjs/pdf.min.mjs').then(function (m) {
+        m.GlobalWorkerOptions.workerSrc = '/static/pdfjs/pdf.worker.min.mjs';
+        return m;
+      });
+    }
+    return pdfLib;
+  }
+  function showPdf(url, box, onFail) {
+    var mine = {}; box._pdf = mine;
+    var status = node('div', 'pdf-status', 'Loading the PDF\u2026');
+    box.appendChild(status);
+    pdfjs().then(function (lib) {
+      return lib.getDocument({ url: url, isEvalSupported: false, standardFontDataUrl: '/static/pdfjs/standard_fonts/', wasmUrl: '/static/pdfjs/wasm/' }).promise;
+    }).then(function (doc) {
+      if (box._pdf !== mine) return;
+      var pages = Math.min(doc.numPages, 50);
+      status.textContent = doc.numPages + ' page' + (doc.numPages === 1 ? '' : 's') + (doc.numPages > pages ? ' \u00B7 showing the first ' + pages : '');
+      var ratio = window.devicePixelRatio || 1;
+      var width = Math.max(320, box.clientWidth - 8);
+      var chain = Promise.resolve();
+      for (var i = 1; i <= pages; i++) {
+        (function (n) {
+          chain = chain.then(function () {
+            if (box._pdf !== mine) return;
+            return doc.getPage(n).then(function (page) {
+              var scale = width / page.getViewport({ scale: 1 }).width;
+              var vp = page.getViewport({ scale: scale * ratio });
+              var c = document.createElement('canvas');
+              c.width = Math.floor(vp.width); c.height = Math.floor(vp.height);
+              c.style.width = Math.floor(vp.width / ratio) + 'px';
+              c.setAttribute('aria-label', 'Page ' + n);
+              box.appendChild(c);
+              return page.render({ canvas: c, canvasContext: c.getContext('2d'), viewport: vp }).promise;
+            });
+          });
+        })(i);
+      }
+      return chain;
+    }).catch(function (e) {
+      if (box._pdf !== mine) return;
+      box.textContent = '';
+      onFail(e);
+    });
+  }
   function message(cls, text, icon, heading) {
     var box = node('div', 'viewer-empty');
     if (icon) box.appendChild(node('div', 'big', icon));
@@ -70,7 +121,17 @@
       if (isImage(f)) {
         var box = node('div', 'doc img'); var img = node('img'); img.alt = f.name; img.src = fileUrl(t, f.id);
         box.appendChild(img); holder.appendChild(box);
+      } else if (isPdf(f)) {
+        var pbox = node('div', 'doc pdf');
+        holder.appendChild(pbox);
+        showPdf(fileUrl(t, f.id), pbox, function () {
+          pbox.className = 'viewer-empty';
+          pbox.appendChild(node('div', 'big', '\uD83D\uDCC4'));
+          pbox.appendChild(node('h3', null, 'Couldn\u2019t show this PDF here'));
+          pbox.appendChild(node('p', 'muted', 'Use Open in a new tab or Download above.'));
+        });
       } else {
+        // Not a PDF or image: Rekindle's own "can't be shown here" page, with a download link.
         var frame = node('iframe', 'doc'); frame.title = f.name; frame.src = fileUrl(t, f.id); holder.appendChild(frame);
       }
       dl.href = fileUrl(t, f.id, '&download=1'); nt.href = fileUrl(t, f.id);

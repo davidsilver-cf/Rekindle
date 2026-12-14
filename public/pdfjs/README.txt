@@ -1,0 +1,1 @@
+PDF.js 6.2.108 (pdfjs-dist, Apache-2.0, Mozilla). Copied unmodified from pdfjs-dist: build/pdf.min.mjs, build/pdf.worker.min.mjs, standard_fonts/, wasm/. Used by public/docs.js to show PDFs in the Billback Queue pop-up.

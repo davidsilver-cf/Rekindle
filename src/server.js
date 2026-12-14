@@ -189,7 +189,7 @@ function send(res, status, body, type = 'text/plain; charset=utf-8', headers = {
     'Content-Type': type,
     'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': 'same-origin',
-    ...(type.startsWith('text/html') ? { 'Content-Security-Policy': `default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self' data:; frame-src 'self'; connect-src 'self'; form-action 'self' https://accounts.google.com; frame-ancestors ${frameAncestors()}` } : {}),
+    ...(type.startsWith('text/html') ? { 'Content-Security-Policy': `default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; frame-src 'self'; connect-src 'self'; form-action 'self' https://accounts.google.com; frame-ancestors ${frameAncestors()}` } : {}),
     ...headers,
   });
   res.end(typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body, null, 2));
@@ -544,6 +544,21 @@ async function handle(req, res) {
   if (req.method === 'GET' && STATIC[url.pathname]) {
     const { file, type } = STATIC[url.pathname];
     return send(res, 200, await readFile(new URL(file, import.meta.url), 'utf8'), type, { 'Cache-Control': 'public, max-age=300' });
+  }
+
+  // PDF.js, for showing PDFs in the document pop-up (Chrome won't run its own
+  // PDF viewer inside Campfire's frame). Files ship with Rekindle, unmodified.
+  const pdfjsFile = req.method === 'GET' && url.pathname.match(/^\/static\/pdfjs\/((?:standard_fonts\/|wasm\/)?[\w-][\w.-]*)$/);
+  if (pdfjsFile) {
+    const name = pdfjsFile[1];
+    const ext = name.split('.').pop();
+    const type = { mjs: 'text/javascript; charset=utf-8', js: 'text/javascript; charset=utf-8', wasm: 'application/wasm', ttf: 'font/ttf', txt: 'text/plain; charset=utf-8' }[ext] || 'application/octet-stream';
+    try {
+      const buf = await readFile(new URL(`../public/pdfjs/${name}`, import.meta.url));
+      return send(res, 200, buf, type, { 'Cache-Control': 'public, max-age=86400' });
+    } catch {
+      return send(res, 404, 'not found');
+    }
   }
 
   if (req.method === 'POST' && url.pathname === '/webhooks/campfire') {

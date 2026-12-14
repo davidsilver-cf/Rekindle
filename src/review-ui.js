@@ -198,6 +198,9 @@ dialog.docs[open]{display:flex;flex-direction:column;animation:dl-in .16s ease-o
 .dl-viewer{min-width:0;min-height:0;display:flex;flex-direction:column;gap:10px;padding:14px 16px;background:var(--soft)}
 .dl-viewer .doc{flex:1;min-height:0;width:100%;border:0;border-radius:6px;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.08),0 8px 24px rgba(0,0,0,.10)}
 .dl-viewer div.doc.img{overflow:auto;text-align:center;padding:12px}
+.dl-viewer div.doc.pdf{overflow:auto;background:transparent;box-shadow:none;display:flex;flex-direction:column;align-items:center;gap:14px;padding:2px 2px 14px}
+.dl-viewer div.doc.pdf canvas{display:block;max-width:100%;height:auto;background:#fff;border-radius:4px;box-shadow:0 1px 2px rgba(0,0,0,.08),0 8px 24px rgba(0,0,0,.10)}
+.dl-viewer div.doc.pdf .pdf-status{font-size:12px;color:var(--quiet);align-self:stretch;text-align:center}
 .dl-viewer div.doc.img img{display:inline-block;max-width:100%;height:auto}
 .dl-viewer .viewer-empty{margin:auto;max-width:420px;padding:36px 28px;text-align:center;background:var(--surface);border:1px dashed var(--field-line);border-radius:14px}
 .dl-viewer .viewer-empty .big{font-size:34px;line-height:1;margin-bottom:10px}

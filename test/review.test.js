@@ -183,3 +183,15 @@ test('inside Campfire without a cookie, the page view pass loads the documents (
   assert.equal((await get('/', `rekindle_session=${makeViewToken({ email: 'david@campfire.ai', name: 'D', via: 'google' })}`)).status, 303);
   assert.equal((await get('/review/file?kind=bill&id=1&file=501&t=garbage', null)).status, 401);
 });
+
+test('PDF.js ships with Rekindle for drawing PDFs inside Campfire', async () => {
+  const lib = await get('/static/pdfjs/pdf.min.mjs', null);
+  assert.equal(lib.status, 200);
+  assert.match(lib.headers.get('content-type'), /javascript/);
+  assert.equal((await get('/static/pdfjs/wasm/openjpeg.wasm', null)).headers.get('content-type'), 'application/wasm');
+  assert.equal((await get('/static/pdfjs/standard_fonts/LiberationSans-Regular.ttf', null)).status, 200);
+  assert.equal((await get('/static/pdfjs/..%2Fdocs.js', null)).status, 404);
+  assert.equal((await get('/static/pdfjs/.hidden', null)).status, 404);
+  const page = await get('/');
+  assert.match(page.headers.get('content-security-policy'), /font-src 'self' data:/);
+});
