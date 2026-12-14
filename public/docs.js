@@ -10,6 +10,9 @@
   var linesPane = dialog.querySelector('.dl-lines');
   var viewer = dialog.querySelector('.dl-viewer');
   var lists = {}; // "kind:id" -> Promise of { attachments } or { error }
+  // The page's view pass: the documents load even where the browser keeps
+  // Rekindle's cookie out of Campfire's frame.
+  var pass = dialog.getAttribute('data-t') ? '&t=' + encodeURIComponent(dialog.getAttribute('data-t')) : '';
   var current = null;
 
   // Bills in the order the queue shows them.
@@ -24,12 +27,12 @@
   function tplFor(key) { return document.getElementById('src-' + key); }
   function node(tag, cls, text) { var n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; }
   function fileUrl(t, fileId, extra) {
-    return '/review/file?kind=' + encodeURIComponent(t.getAttribute('data-kind')) + '&id=' + encodeURIComponent(t.getAttribute('data-id')) + '&file=' + encodeURIComponent(fileId) + (extra || '');
+    return '/review/file?kind=' + encodeURIComponent(t.getAttribute('data-kind')) + '&id=' + encodeURIComponent(t.getAttribute('data-id')) + '&file=' + encodeURIComponent(fileId) + (extra || '') + pass;
   }
   function load(t) {
     var k = t.getAttribute('data-kind') + ':' + t.getAttribute('data-id');
     if (!lists[k]) {
-      lists[k] = fetch('/review/attachments?kind=' + encodeURIComponent(t.getAttribute('data-kind')) + '&id=' + encodeURIComponent(t.getAttribute('data-id')), { credentials: 'same-origin' })
+      lists[k] = fetch('/review/attachments?kind=' + encodeURIComponent(t.getAttribute('data-kind')) + '&id=' + encodeURIComponent(t.getAttribute('data-id')) + pass, { credentials: 'same-origin' })
         .then(function (r) { return r.json().then(function (j) { return r.ok ? j : { error: j.error || ('HTTP ' + r.status) }; }); })
         .catch(function (e) { return { error: e.message }; });
     }

@@ -142,7 +142,7 @@ test('review screen shows the bill with its document beside it', async () => {
   const page = await r.text();
   assert.match(page, /Document review/);
   assert.match(page, /📎 2/);
-  assert.match(page, new RegExp(`<iframe class="doc" title="ABC invoice.pdf" src="/review/file\\?kind=bill&amp;id=${live.id}&amp;file=501"`));
+  assert.match(page, new RegExp(`<iframe class="doc" title="ABC invoice.pdf" src="/review/file\\?kind=bill&amp;id=${live.id}&amp;file=501&amp;t=[^"]+"`), 'the frame carries the view pass');
   assert.ok(!page.includes('<img alt="ABC invoice.pdf"'), 'a PDF goes in a frame, not an image tag');
   assert.match(page, /notes\.html/, 'second file is a tab');
 });
@@ -167,4 +167,19 @@ test('a file that is not on the bill is refused', async () => {
   assert.equal((await get(`/review/file?kind=bill&id=${live.id}&file=999`)).status, 404);
   const j = await get(`/review/attachments?kind=bill&id=${live.id}`);
   assert.deepEqual((await j.json()).attachments.map((a) => a.id), [501, 502]);
+});
+
+test('inside Campfire without a cookie, the page view pass loads the documents (read-only)', async () => {
+  const { makeViewToken } = await import('../src/session.js');
+  const page = await (await get('/')).text();
+  const t = page.match(/data-t="([^"]+)"/)[1];
+  assert.ok(t, 'the queue carries a view pass');
+  const pass = encodeURIComponent(t.replace(/&amp;/g, '&'));
+  assert.equal((await get(`/review/attachments?kind=bill&id=${live.id}&t=${pass}`, null)).status, 200);
+  assert.equal((await get(`/review/file?kind=bill&id=${live.id}&file=501&t=${pass}`, null)).status, 200);
+  // A session cookie value isn't a view pass, and a view pass isn't a sign-in.
+  const sessionValue = cookie().split('=')[1];
+  assert.equal((await get(`/review/file?kind=bill&id=${live.id}&file=501&t=${encodeURIComponent(sessionValue)}`, null)).status, 401);
+  assert.equal((await get('/', `rekindle_session=${makeViewToken({ email: 'david@campfire.ai', name: 'D', via: 'google' })}`)).status, 303);
+  assert.equal((await get('/review/file?kind=bill&id=1&file=501&t=garbage', null)).status, 401);
 });

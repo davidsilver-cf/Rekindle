@@ -38,6 +38,16 @@ export function readSession(value, now = Date.now(), kind = undefined) {
   }
 }
 
+// A pass for the Billback Queue's document pop-up: the page carries it and the
+// pop-up sends it with each request, so the documents load even where the
+// browser doesn't send Rekindle's cookie inside Campfire's frame. Read-only:
+// accepted only by the /review/attachments and /review/file lookups.
+export function makeViewToken(user) {
+  if (!user?.email) return null;
+  return makeSession({ email: user.email, name: user.name, via: user.via, k: 'view' });
+}
+export const readViewToken = (value) => readSession(value, Date.now(), 'view');
+
 // Over HTTPS the cookie is SameSite=None so Rekindle still knows you when it's
 // shown inside Campfire (panels, navigation). Cross-site POSTs are refused by
 // the server's origin check instead.

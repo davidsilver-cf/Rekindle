@@ -35,7 +35,7 @@ import { reviewPage, readReviewFilters, selectedGroup, notPreviewablePage } from
 import { callerFor, keyFrom, newKey, SCOPES } from './apikeys.js';
 import { handleMessage, cleanLoggedBy } from './mcp.js';
 import { FIELDS, setupCheck, findInCampfire, readSettingsForm, SETTINGS_KEY } from './workspace.js';
-import { SESSION_COOKIE, makeSession, readSession, sessionCookie, cookieValue, isAdmin, allowedToSignIn, allowedWorkspace, linkedEmail, LINK_COOKIE, makeLinkToken, readLinkToken, isUnlinkedCampfireUser, setSettingsAdmins, envAdmins } from './session.js';
+import { makeViewToken, readViewToken, SESSION_COOKIE, makeSession, readSession, sessionCookie, cookieValue, isAdmin, allowedToSignIn, allowedWorkspace, linkedEmail, LINK_COOKIE, makeLinkToken, readLinkToken, isUnlinkedCampfireUser, setSettingsAdmins, envAdmins } from './session.js';
 import { googleConfigured, startLogin, finishLogin } from './google.js';
 import { oauthConfigured, startAuth, finishAuth, verifyContext, revoke, discovery } from './campfire-oauth.js';
 import { connectionLoaded, connection, saveConnection, clearConnection, loadConnection, fallbacks } from './campfire.js';
@@ -874,7 +874,7 @@ async function handle(req, res) {
   // ---- Document review: lines beside their bill's attachments.
   if (req.method === 'GET' && url.pathname === '/review') {
     if (!user) return redirect(res, '/login');
-    const ctx = { ...(await screenContext(user)), embed, theme: res.rekindleTheme, path: url.pathname + url.search, linkUrl: linkUrlFor(user, req) };
+    const ctx = { ...(await screenContext(user)), embed, theme: res.rekindleTheme, path: url.pathname + url.search, linkUrl: linkUrlFor(user, req), viewToken: makeViewToken(user) };
     const filters = readReviewFilters(url.searchParams);
     // The selected record's files are read here, so the page works without script.
     let viewer = null;
@@ -884,8 +884,10 @@ async function handle(req, res) {
     }
     return html(res, reviewPage(ctx, filters, viewer));
   }
+  // The pop-up's lookups: the session cookie, or the page's view pass (t=).
+  const viewer = url.pathname.startsWith('/review/') && req.method === 'GET' ? (user || readViewToken(url.searchParams.get('t'))) : null;
   if (req.method === 'GET' && url.pathname === '/review/attachments') {
-    if (!user) return send(res, 401, { error: 'Sign in again.' }, 'application/json');
+    if (!viewer) return send(res, 401, { error: 'Sign in again.' }, 'application/json');
     try {
       const out = await (await attachmentService()).list(url.searchParams.get('kind'), Number(url.searchParams.get('id')));
       return send(res, 200, out, 'application/json', { 'Cache-Control': 'private, no-store' });
@@ -894,7 +896,7 @@ async function handle(req, res) {
     }
   }
   if (req.method === 'GET' && url.pathname === '/review/file') {
-    if (!user) return send(res, 401, 'Sign in again.');
+    if (!viewer) return send(res, 401, 'Sign in again.');
     const kind = url.searchParams.get('kind');
     const id = Number(url.searchParams.get('id'));
     const fileId = Number(url.searchParams.get('file'));
@@ -902,7 +904,7 @@ async function handle(req, res) {
     try {
       f = await (await attachmentService()).file(kind, id, fileId);
     } catch (err) {
-      if (err.tooLarge) return send(res, 200, notPreviewablePage('This file is too large to preview', `/review/file?kind=${encodeURIComponent(kind)}&id=${id}&file=${fileId}&download=1`), 'text/html; charset=utf-8');
+      if (err.tooLarge) return send(res, 200, notPreviewablePage('This file is too large to preview', `/review/file?kind=${encodeURIComponent(kind)}&id=${id}&file=${fileId}&download=1${url.searchParams.get('t') ? `&t=${encodeURIComponent(url.searchParams.get('t'))}` : ''}`), 'text/html; charset=utf-8');
       console.log(JSON.stringify({ event: 'review_file_failed', kind, id, fileId, error: err.message }));
       return send(res, err.status || 502, `Couldn't load that file: ${reviewError(err)}`);
     }
@@ -911,7 +913,7 @@ async function handle(req, res) {
       return send(res, 200, f.buf, 'application/octet-stream', { 'Content-Disposition': `attachment; filename="${name}"`, 'Cache-Control': 'private, max-age=3600' });
     }
     if (!f.type) {
-      return send(res, 200, notPreviewablePage(f.name, `/review/file?kind=${encodeURIComponent(kind)}&id=${id}&file=${fileId}&download=1`), 'text/html; charset=utf-8');
+      return send(res, 200, notPreviewablePage(f.name, `/review/file?kind=${encodeURIComponent(kind)}&id=${id}&file=${fileId}&download=1${url.searchParams.get('t') ? `&t=${encodeURIComponent(url.searchParams.get('t'))}` : ''}`), 'text/html; charset=utf-8');
     }
     // Shown inline only when its bytes say PDF or image; framed only by Rekindle (and Campfire around it).
     const csp = f.type === 'application/pdf' ? `frame-ancestors ${frameAncestors()}` : `default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; frame-ancestors ${frameAncestors()}`;
@@ -920,7 +922,7 @@ async function handle(req, res) {
 
   if (req.method === 'GET' && SCREENS[url.pathname]) {
     if (!user) return redirect(res, '/login');
-    return html(res, SCREENS[url.pathname]({ ...(await screenContext(user)), embed, theme: res.rekindleTheme, path: url.pathname + url.search, linkUrl: linkUrlFor(user, req) }, url));
+    return html(res, SCREENS[url.pathname]({ ...(await screenContext(user)), embed, theme: res.rekindleTheme, path: url.pathname + url.search, linkUrl: linkUrlFor(user, req), viewToken: makeViewToken(user) }, url));
   }
 
   if (req.method === 'GET' && url.pathname === '/invoices/pdf') {

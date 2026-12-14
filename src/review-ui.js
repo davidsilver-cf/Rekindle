@@ -46,7 +46,7 @@ const backupBadge = (g) => {
 };
 
 export const isImage = (f) => /^image\//i.test(f?.type || '') || /\.(png|jpe?g|gif|webp)$/i.test(f?.name || '');
-const fileUrl = (g, fileId, extra = '') => `/review/file?kind=${esc(g.kind)}&amp;id=${esc(g.id)}&amp;file=${esc(fileId)}${extra}`;
+const fileUrl = (g, fileId, extra = '', token = null) => `/review/file?kind=${esc(g.kind)}&amp;id=${esc(g.id)}&amp;file=${esc(fileId)}${extra}${token ? `&amp;t=${esc(encodeURIComponent(token))}` : ''}`;
 
 // The right-hand pane for the selected record. viewer: { attachments, error }.
 export function viewerHead(g, embedded = false) {
@@ -54,7 +54,7 @@ export function viewerHead(g, embedded = false) {
   return `<div class="viewer-head"><div><b>${esc(KIND_LABEL[g.kind] || '')} ${esc(g.number)}</b> <span class="muted">${esc(g.vendor || '')}${g.date ? ` · ${esc(g.date)}` : ''}</span></div>${open ? `<span class="small">Open in Campfire: ${open}</span>` : ''}</div>`;
 }
 
-export function viewerPane(g, viewer, fileId, embedded = false) {
+export function viewerPane(g, viewer, fileId, embedded = false, token = null) {
   if (!g) return `<div class="viewer-empty muted">Pick a bill on the left to see its documents.</div>`;
   const head = viewerHead(g, embedded);
   if (!g.expectsBackup) return `${head}<div class="viewer-empty muted">Time entries are posted by Rekindle; there's no receipt to show.</div>`;
@@ -68,10 +68,10 @@ export function viewerPane(g, viewer, fileId, embedded = false) {
     : `<div class="file-tabs"><span class="small muted">${esc(current.name)}</span></div>`;
   // Images scale to the pane; PDFs (and anything else) go in a frame.
   const doc = isImage(current)
-    ? `<div class="doc img"><img alt="${esc(current.name)}" src="${fileUrl(g, current.id)}"></div>`
-    : `<iframe class="doc" title="${esc(current.name)}" src="${fileUrl(g, current.id)}"></iframe>`;
+    ? `<div class="doc img"><img alt="${esc(current.name)}" src="${fileUrl(g, current.id, '', token)}"></div>`
+    : `<iframe class="doc" title="${esc(current.name)}" src="${fileUrl(g, current.id, '', token)}"></iframe>`;
   return `${head}${tabs}${doc}
-<div class="small muted viewer-foot"><a data-download href="${fileUrl(g, current.id, '&amp;download=1')}">Download</a> · <a data-newtab href="${fileUrl(g, current.id)}" target="_blank" rel="noopener">Open in a new tab</a></div>`;
+<div class="small muted viewer-foot"><a data-download href="${fileUrl(g, current.id, '&amp;download=1', token)}">Download</a> · <a data-newtab href="${fileUrl(g, current.id, '', token)}" target="_blank" rel="noopener">Open in a new tab</a></div>`;
 }
 
 const REVIEW_CSS = `
@@ -139,7 +139,7 @@ ${sel('deal', 'Deal', filters.deal, deals.map((d) => [d, d]))}
     body: `<style>${REVIEW_CSS}</style><div class="head"><div><h1 class="title">Document review</h1><p class="sub">Each bill's lines beside the documents attached to it in Campfire. On the <a href="/">Billback Queue</a>, click a line to see this in a pop-up.</p></div></div>
 ${missing ? `<div class="banner" style="background:var(--warn-tint);color:var(--warn)">${missing} bill${missing === 1 ? ' has' : 's have'} no backup attached. That's a warning only: those lines can still be approved and invoiced. <a href="/review?backup=missing">Show them</a></div>` : ''}
 <div class="review-grid"><div class="card">${filterBar}<div class="srcs" id="srcs">${list || `<p class="muted" style="padding:14px">${active ? 'No bills match these filters.' : 'No pending lines.'}</p>`}</div></div>
-<div class="card viewer" id="viewer" aria-live="polite">${viewerPane(selected, viewer, filters.file, Boolean(ctx.embed))}</div></div>`,
+<div class="card viewer" id="viewer" aria-live="polite">${viewerPane(selected, viewer, filters.file, Boolean(ctx.embed), ctx.viewToken)}</div></div>`,
   });
 }
 
@@ -240,7 +240,7 @@ export function docsPopup(ctx, lines) {
 <div class="dl-foot"><span>Total on the Billback Queue</span><strong>${usd(g.cents)}</strong></div></template>`;
   }).join('');
   return `<style>${POPUP_CSS}</style>${templates}
-<dialog class="docs" id="docs" aria-label="Bill documents" autofocus><div class="dl-bar"><div class="dl-title"></div><div class="dl-right"><div class="dl-total"></div><div class="dl-nav">
+<dialog class="docs" id="docs" aria-label="Bill documents" data-t="${esc(ctx.viewToken || '')}" autofocus><div class="dl-bar"><div class="dl-title"></div><div class="dl-right"><div class="dl-total"></div><div class="dl-nav">
 <button type="button" class="icon-btn" data-prev title="Previous bill (←)" aria-label="Previous bill">‹</button><button type="button" class="icon-btn" data-next title="Next bill (→)" aria-label="Next bill">›</button><button type="button" class="icon-btn close" data-close title="Close (Esc)" aria-label="Close">✕</button></div></div></div>
 <div class="dl-body"><div class="dl-lines"></div><div class="dl-viewer" aria-live="polite"></div></div></dialog>`;
 }
