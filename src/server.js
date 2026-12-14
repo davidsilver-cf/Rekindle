@@ -5,6 +5,7 @@
 //   GET  /approvals        Approve or send back, per deal
 //   GET  /invoices         Invoice preview
 //   POST /run-now          Stamp pending lines (only when REKINDLE_WRITE=true)
+//   GET  /review           Each bill's lines beside its attachments (the queue's pop-up without script)
 // Machine endpoints:
 //   GET  /health                          is it up, and is writing on?
 //   GET  /dry-run?token=…[&bill=NUMBER]   text report
@@ -28,7 +29,9 @@ import { validateSetup, validateOwners } from './setup.js';
 import { apiKeyCreatedPage, queuePage, dealsPage, approvalsPage, invoicesPage, confirmInvoicesPage, loginPage, readFilters, settingsPage, panelPage, linkPage, reclassPage, confirmReclassPage, newDealPage, allocationsPage, deleteDealPage, importPage, timePage, timeImportPage, confirmTimePostPage } from './ui.js';
 import { planImport, templateCsv, readUpload, looksLikeExcel, resolveCreated } from './import.js';
 import { planTimeImport, timeTemplateCsv, importTagGroups, timeBills, timeSettings, settingsProblems, startTimePost, prepareTimePost } from './time.js';
-import { listEmployees, listTagGroups, listAccounts } from './campfire.js';
+import { listEmployees, listTagGroups, listAccounts, getJournalEntry, fileDownloadUrl, fetchFileBytes } from './campfire.js';
+import { createAttachmentService, safeFilename } from './attachments.js';
+import { reviewPage, readReviewFilters, selectedGroup, notPreviewablePage } from './review-ui.js';
 import { callerFor, keyFrom, newKey, SCOPES } from './apikeys.js';
 import { handleMessage, cleanLoggedBy } from './mcp.js';
 import { FIELDS, setupCheck, findInCampfire, readSettingsForm, SETTINGS_KEY } from './workspace.js';
@@ -45,6 +48,7 @@ import { buildInvoicePdf, invoiceFilename } from './invoice-pdf.js';
 
 const STATIC = {
   '/static/queue.js': { file: '../public/queue.js', type: 'text/javascript; charset=utf-8' },
+  '/static/docs.js': { file: '../public/docs.js', type: 'text/javascript; charset=utf-8' },
   '/static/deals.js': { file: '../public/deals.js', type: 'text/javascript; charset=utf-8' },
   '/static/dashboard.js': { file: '../public/dashboard.js', type: 'text/javascript; charset=utf-8' },
   '/static/link.js': { file: '../public/link.js', type: 'text/javascript; charset=utf-8' },
@@ -71,6 +75,22 @@ async function loadBills(q) {
   }
   return bills;
 }
+
+// Document review: attachments on bills and journal entries, one service per
+// unbilled account number (it holds the file cache). Demo mode reads the
+// fixture bills, which have no files.
+let attachmentSvc = null;
+async function attachmentService() {
+  const config = await loadConfig();
+  const account = config.unbilledAccountNumber;
+  if (attachmentSvc?.account === account) return attachmentSvc.svc;
+  const api = demoMode()
+    ? { getBill: async (id) => (await loadBills()).find((b) => b.id === id) || null, getJournalEntry: async () => null, fileDownloadUrl: async () => { throw new Error('Demo data has no files'); }, fetchFileBytes }
+    : { getBill, getJournalEntry, fileDownloadUrl, fetchFileBytes };
+  attachmentSvc = { account, svc: createAttachmentService({ api, unbilledAccountNumber: account }) };
+  return attachmentSvc.svc;
+}
+const reviewError = (err) => (err.status === 404 ? 'not found in Campfire, or not a billback record' : err.message);
 
 // Tag groups and their tags, for the time import's tag columns. Never blocks
 // an import: if Campfire won't list them, the columns just aren't offered.
@@ -169,10 +189,10 @@ function send(res, status, body, type = 'text/plain; charset=utf-8', headers = {
     'Content-Type': type,
     'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': 'same-origin',
-    ...(type.startsWith('text/html') ? { 'Content-Security-Policy': `default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self' data:; form-action 'self' https://accounts.google.com; frame-ancestors ${frameAncestors()}` } : {}),
+    ...(type.startsWith('text/html') ? { 'Content-Security-Policy': `default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self' data:; frame-src 'self'; connect-src 'self'; form-action 'self' https://accounts.google.com; frame-ancestors ${frameAncestors()}` } : {}),
     ...headers,
   });
-  res.end(typeof body === 'string' ? body : JSON.stringify(body, null, 2));
+  res.end(typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body, null, 2));
 }
 // Every page gets the person's choice on <html>: Auto (the default)
 // adds Campfire's colors (class "cf"); data-theme forces light or dark, from
@@ -849,6 +869,53 @@ async function handle(req, res) {
       return res.end('\uFEFF' + dashboardCsv(d, view));
     }
     return html(res, dashboardPage({ ...ctx, embed, theme: res.rekindleTheme, path: url.pathname + url.search, linkUrl: linkUrlFor(user, req) }, d, { invoicesError }));
+  }
+
+  // ---- Document review: lines beside their bill's attachments.
+  if (req.method === 'GET' && url.pathname === '/review') {
+    if (!user) return redirect(res, '/login');
+    const ctx = { ...(await screenContext(user)), embed, theme: res.rekindleTheme, path: url.pathname + url.search, linkUrl: linkUrlFor(user, req) };
+    const filters = readReviewFilters(url.searchParams);
+    // The selected record's files are read here, so the page works without script.
+    let viewer = null;
+    const sel = selectedGroup(ctx, filters);
+    if (sel && sel.expectsBackup && ['bill', 'journal_entry'].includes(sel.kind)) {
+      try { viewer = await (await attachmentService()).list(sel.kind, sel.id); } catch (err) { viewer = { error: reviewError(err) }; }
+    }
+    return html(res, reviewPage(ctx, filters, viewer));
+  }
+  if (req.method === 'GET' && url.pathname === '/review/attachments') {
+    if (!user) return send(res, 401, { error: 'Sign in again.' }, 'application/json');
+    try {
+      const out = await (await attachmentService()).list(url.searchParams.get('kind'), Number(url.searchParams.get('id')));
+      return send(res, 200, out, 'application/json', { 'Cache-Control': 'private, no-store' });
+    } catch (err) {
+      return send(res, err.status || 502, { error: reviewError(err) }, 'application/json');
+    }
+  }
+  if (req.method === 'GET' && url.pathname === '/review/file') {
+    if (!user) return send(res, 401, 'Sign in again.');
+    const kind = url.searchParams.get('kind');
+    const id = Number(url.searchParams.get('id'));
+    const fileId = Number(url.searchParams.get('file'));
+    let f;
+    try {
+      f = await (await attachmentService()).file(kind, id, fileId);
+    } catch (err) {
+      if (err.tooLarge) return send(res, 200, notPreviewablePage('This file is too large to preview', `/review/file?kind=${encodeURIComponent(kind)}&id=${id}&file=${fileId}&download=1`), 'text/html; charset=utf-8');
+      console.log(JSON.stringify({ event: 'review_file_failed', kind, id, fileId, error: err.message }));
+      return send(res, err.status || 502, `Couldn't load that file: ${reviewError(err)}`);
+    }
+    const name = safeFilename(f.name);
+    if (url.searchParams.get('download') === '1') {
+      return send(res, 200, f.buf, 'application/octet-stream', { 'Content-Disposition': `attachment; filename="${name}"`, 'Cache-Control': 'private, max-age=3600' });
+    }
+    if (!f.type) {
+      return send(res, 200, notPreviewablePage(f.name, `/review/file?kind=${encodeURIComponent(kind)}&id=${id}&file=${fileId}&download=1`), 'text/html; charset=utf-8');
+    }
+    // Shown inline only when its bytes say PDF or image; framed only by Rekindle (and Campfire around it).
+    const csp = f.type === 'application/pdf' ? `frame-ancestors ${frameAncestors()}` : `default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; frame-ancestors ${frameAncestors()}`;
+    return send(res, 200, f.buf, f.type, { 'Content-Disposition': `inline; filename="${name}"`, 'Content-Security-Policy': csp, 'Cache-Control': 'private, max-age=3600' });
   }
 
   if (req.method === 'GET' && SCREENS[url.pathname]) {

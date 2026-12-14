@@ -2,6 +2,7 @@
 // Turns Campfire bills + Rekindle config into a plan: what to stamp on each
 // line, how each line is billed, and what each billback customer owes.
 // Money is handled in integer cents to avoid floating-point drift.
+import { attachmentsOf } from './attachments.js';
 
 export const BILLING_TYPES = ['Deal', 'Fund', 'Allocation', 'Expense'];
 
@@ -79,6 +80,8 @@ export function planLine(bill, line, config) {
     vendorName: (bill.vendor_name || '').replace(/\s*\(VEN-\d+\)\s*$/, '') || null,
     entityName: bill.entity_name || null,
     entityId: bill.entity ?? null,
+    // Files on the bill (null = the bill payload didn't say), for Document review.
+    attachmentCount: attachmentsOf(bill)?.length ?? null,
     status: status.name,
     lineId: line.id,
     departmentId: line.department ?? null,

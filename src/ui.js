@@ -2,11 +2,12 @@
 // Every value from Campfire or config is escaped before it reaches the page.
 import { fmtPct, fmtAmount } from './format.js';
 import { fromCents } from './engine.js';
+import { docsPopup, srcKey } from './review-ui.js';
 
 export const esc = (v) =>
   String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
-const usd = (cents) => fromCents(cents).toLocaleString('en-US', { style: 'currency', currency: 'USD' });
+export const usd = (cents) => fromCents(cents).toLocaleString('en-US', { style: 'currency', currency: 'USD' });
 const pct = (n) => `${(Math.round(n * 100) / 100).toFixed(2)}%`;
 
 const TYPE_STYLE = {
@@ -15,8 +16,8 @@ const TYPE_STYLE = {
   Allocation: 'background:var(--accent-tint);color:var(--accent-dark)',
   Expense: 'background:var(--hover);color:var(--nav-ink)',
 };
-const pill = (text, style) => `<span class="pill" style="${style}">${esc(text)}</span>`;
-const typePill = (t) => (t ? pill(t, TYPE_STYLE[t] || TYPE_STYLE.Expense) : '');
+export const pill = (text, style) => `<span class="pill" style="${style}">${esc(text)}</span>`;
+export const typePill = (t) => (t ? pill(t, TYPE_STYLE[t] || TYPE_STYLE.Expense) : '');
 
 // Colors (same three choices as Forge): Light and Dark use Rekindle's own
 // (orange) on its own site and Campfire's (green) inside Campfire. Auto,
@@ -195,7 +196,7 @@ export function layout({ active, title, body, ctx, scripts = [] }) {
 <main>${source}${body}</main></div>${scripts.map((src) => `<script src="${src}" defer></script>`).join('')}</body></html>`;
 }
 
-function customerCell(l) {
+export function customerCell(l) {
   if (l.exception) {
     const fix = /needs setup|Tag Setup row/.test(l.exception) && l.dealsTag ? ` <a href="/deals?deal=${encodeURIComponent(l.dealsTag)}">Set up</a>` : '';
     return `<span class="no">${esc(l.exception)}</span>${fix}`;
@@ -218,8 +219,8 @@ export function lineState(l) {
   if (l.billingType === 'Expense') return 'expense';
   return 'stamped';
 }
-const STATES = { to_stamp: 'To stamp', stamped: 'Stamped', split: 'Split at invoicing', expense: 'Expense', exception: 'Exception' };
-const STATE_STYLE = {
+export const STATES = { to_stamp: 'To stamp', stamped: 'Stamped', split: 'Split at invoicing', expense: 'Expense', exception: 'Exception' };
+export const STATE_STYLE = {
   to_stamp: 'background:var(--warn-tint);color:var(--warn)',
   stamped: 'background:var(--good-tint);color:var(--good)',
   split: 'background:var(--accent-tint);color:var(--accent-dark)',
@@ -280,7 +281,8 @@ export function queuePage(ctx, flash, requested = readFilters(new URLSearchParam
       const box = st === 'to_stamp' && canStamp
         ? `<input type="checkbox" name="line" value="${esc(l.lineId)}" form="stamp-form" class="pick" aria-label="Select line ${esc(l.lineId)}">`
         : `<input type="checkbox" disabled aria-label="Line ${esc(l.lineId)} cannot be stamped">`;
-      return `<tr><td class="check">${box}</td><td>${sourceLink(l, Boolean(ctx.embed))}</td><td class="muted">${l.time ? 'Time' : esc(l.lineId)}</td><td class="wrap">${esc(l.description)}</td><td class="wrap">${esc(l.dealsTag ?? '—')}</td>
+      const docs = !l.time && l.billId ? ` <a class="small docs-link" data-src="${esc(srcKey(l))}" data-line="${esc(l.lineId)}" href="/review?src=${esc(srcKey(l))}" title="See the bill's documents beside its lines">${l.attachmentCount === 0 ? 'No backup' : 'Docs'}</a>` : '';
+      return `<tr class="openable" data-src="${esc(srcKey(l))}" data-line="${esc(l.lineId)}"><td class="check">${box}</td><td>${sourceLink(l, Boolean(ctx.embed))}${docs}</td><td class="muted">${l.time ? 'Time' : esc(l.lineId)}</td><td class="wrap">${esc(l.description)}</td><td class="wrap">${esc(l.dealsTag ?? '—')}</td>
 <td>${typePill(l.billingType)}</td><td>${customerCell(l)}</td><td>${pill(STATES[st], STATE_STYLE[st])}</td><td class="num">${usd(l.amountCents)}</td></tr>`;
     })
     .join('');
@@ -302,7 +304,7 @@ ${select('bill', 'Bill', filters.bill, uniq(plan.lines.map((l) => l.billNumber))
 <div class="filter-actions"><button class="btn" type="submit">Apply</button>${active ? '<a class="btn" href="/">Clear</a>' : ''}</div></form>`;
 
   return layout({
-    active: 'queue', title: 'Billback Queue', ctx, scripts: ['/static/queue.js'],
+    active: 'queue', title: 'Billback Queue', ctx, scripts: ['/static/queue.js', '/static/docs.js'],
     body: `${flashHtml}${review ? reviewBanner(ctx, review) : ''}<div class="head"><div><h1 class="title">Billback Queue</h1><p class="sub">Deal expenses waiting to be billed back.</p></div>
 <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">${stampButtons}<a class="btn primary" href="/approvals">Review for approval</a></div></div>
 <div class="grid4">
@@ -316,7 +318,8 @@ ${select('bill', 'Bill', filters.bill, uniq(plan.lines.map((l) => l.billNumber))
 <div class="scroll"><table><thead><tr><th class="check">${canStamp ? '<input type="checkbox" id="select-all" aria-label="Select all lines shown that can be stamped">' : ''}</th><th>Bill</th><th>Line</th><th>Description</th><th>Deals tag</th><th>Billing type</th><th>Billback customer</th><th>Status</th><th class="num">Amount</th></tr></thead>
 <tbody>${rows || `<tr><td colspan="9" class="muted">${active ? 'No lines match these filters.' : 'No pending lines.'}</td></tr>`}</tbody>
 <tfoot><tr><td></td><td colspan="7">${active ? 'Total shown' : 'Total'}</td><td class="num">${usd(shownCents)}</td></tr></tfoot></table></div></div>
-<p class="sub">Only lines marked To stamp can be selected. Rekindle only fills a blank Billing Type or a missing Billback Customer tag; anything AP set by hand stays as entered.</p>`,
+${docsPopup(ctx, shown)}
+<p class="sub">Click a line to see its bill's documents beside its lines. Only lines marked To stamp can be selected. Rekindle only fills a blank Billing Type or a missing Billback Customer tag; anything AP set by hand stays as entered.</p>`,
   });
 }
 

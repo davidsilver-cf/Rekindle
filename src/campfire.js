@@ -221,6 +221,27 @@ export async function uploadFile({ model, objectId, filename, data, type = 'appl
   throw new Error('Campfire kept rate-limiting the file upload');
 }
 
+// A short-lived link to an attachment's original file (PDF or image).
+// Campfire's /ca/api/file family; the link is presigned (about 15 minutes,
+// but don't rely on that), so a fresh one is asked for each time.
+export async function fileDownloadUrl(fileId) {
+  const r = await request(`/ca/api/file/${Number(fileId)}/temp-download-url`);
+  const link = typeof r === 'string' ? r : r?.url || r?.download_url || r?.temp_download_url || r?.presigned_url || r?.signed_url;
+  if (!link || !/^https?:\/\//i.test(String(link))) throw new Error(`Campfire gave no download link for file ${fileId}`);
+  return String(link);
+}
+
+// The file's bytes from its presigned link (no Campfire credentials go with it).
+export async function fetchFileBytes(link, { maxBytes = 25 * 1024 * 1024 } = {}) {
+  const res = await fetch(link, { signal: AbortSignal.timeout(20_000), redirect: 'follow' });
+  if (!res.ok) throw new Error(`file download ${res.status}`);
+  const declared = Number(res.headers.get('content-length') || 0);
+  if (declared > maxBytes) { const err = new Error('file too large to preview'); err.tooLarge = true; throw err; }
+  const buf = Buffer.from(await res.arrayBuffer());
+  if (buf.length > maxBytes) { const err = new Error('file too large to preview'); err.tooLarge = true; throw err; }
+  return buf;
+}
+
 export function getInvoice(id) {
   return request(`/coa/api/v1/invoice/${id}`);
 }
