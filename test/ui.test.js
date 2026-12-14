@@ -156,3 +156,13 @@ test('Deals: a deal needing setup shows the setup, not a dashboard', () => {
   assert.doesNotMatch(page, /stands<\/h2>/);
   assert.doesNotMatch(page, /setup-panel/);
 });
+
+test('Deals: an approval from the database (a Date) shows its date, not Invalid Date', async () => {
+  const { dealGroups, withStatus } = await import('../src/approvals.js');
+  const c = ctx();
+  const groups = withStatus(dealGroups(c.plan, c.config), new Map(), new Map()).map((g) => (g.deal.dealsTag === 'Deal XYZ' ? { ...g, decision: { decision: 'approved', actor_email: 'lee@campfire.ai', amount_cents: 1000000, created_at: new Date('2026-12-02T15:00:00Z') } } : g));
+  const page = dealsPage({ ...c, admin: true, approvers: new Map(), groups, invoices: [] }, 'Deal XYZ');
+  assert.match(page, /lee@campfire\.ai approved \$10,000\.00/);
+  assert.match(page, /Dec 2/);
+  assert.doesNotMatch(page, /Invalid Date|NaN/);
+});

@@ -11,6 +11,7 @@ const todayET = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Americ
 const shortDate = (iso) => {
   if (!iso) return '';
   const [y, m, d] = String(iso).slice(0, 10).split('-').map(Number);
+  if (!y || !m || !d) return '';
   return new Date(Date.UTC(y, m - 1, d)).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' }) + (y !== Number(todayET().slice(0, 4)) ? `, ${y}` : '');
 };
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -26,8 +27,9 @@ a.tile:hover{border-color:var(--field-line);box-shadow:0 1px 0 var(--field-line)
 .dd .tile strong{font-size:20px;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
 .dd .tile .sub2{font-size:12px;color:var(--quiet)}
 .dd .dot{width:8px;height:8px;border-radius:50%;display:inline-block;flex:none}
-.dd .row2{display:flex;flex-wrap:wrap;gap:16px;align-items:flex-start}
-.dd .row2>.half{flex:1 1 340px;min-width:0;display:flex;flex-direction:column;gap:16px}
+.dd .pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;align-items:stretch}
+.dd .pair.one{grid-template-columns:minmax(0,1fr)}
+@media (max-width:900px){.dd .pair{grid-template-columns:minmax(0,1fr)}}
 .dd .chip{font-size:12px;font-weight:600;padding:3px 9px;border-radius:999px;white-space:nowrap}
 .dd .sbar{display:flex;height:8px;border-radius:999px;overflow:hidden;background:var(--soft)}
 .dd .owner{display:flex;flex-direction:column;gap:3px}
@@ -109,7 +111,8 @@ function activity(deal, d, group) {
   const events = [];
   const dec = group?.decision;
   if (dec) {
-    const when = String(dec.created_at || '').slice(0, 10);
+    const at = dec.created_at ? new Date(dec.created_at) : null;
+    const when = at && !Number.isNaN(at.getTime()) ? at.toLocaleDateString('en-CA', { timeZone: 'America/New_York' }) : '';
     const who = dec.actor_email || 'Someone';
     if (dec.decision === 'approved') events.push({ date: when, color: 'var(--t-deal)', title: `${who} approved ${usd(Number(dec.amount_cents) || 0)}`, sub: '' });
     else events.push({ date: when, color: 'var(--bad)', title: `${who} sent it back`, sub: dec.note ? `“${dec.note}”` : '' });
@@ -192,11 +195,15 @@ ${invRows ? `<tfoot><tr><td colspan="4">${plural(d.invoiced.length, 'invoice lin
   const agedTotal = d.aging.reduce((t, b) => t + b.cents, 0);
   const aging = agedTotal ? `<div class="card pad" style="gap:12px"><div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px"><h2>Unbilled by age</h2><span class="small muted">Days since the bill date</span></div>
 <div class="bar" role="img" aria-label="${esc(d.aging.filter((b) => b.cents).map((b) => `${b.label} ${usd(b.cents)}`).join(', '))}">${d.aging.filter((b) => b.cents).map((b) => `<div title="${esc(`${b.label}: ${usd(b.cents)}`)}" style="width:${(b.cents / agedTotal) * 100}%;background:${AGE_COLOR[b.key]}"></div>`).join('')}</div>
-<div class="ages">${d.aging.map((b) => `<div><span class="small muted" style="display:flex;align-items:center;gap:6px"><span class="dot" style="background:${AGE_COLOR[b.key]}"></span>${esc(b.label)}</span><b${b.key === 'a90p' && b.cents ? ' style="color:var(--bad)"' : ''}>${b.cents ? usd(b.cents) : '—'}</b></div>`).join('')}</div></div>` : '';
-  const side = `${aging}${categories}${activity(deal, d, group)}`;
+<div class="ages">${d.aging.map((b) => `<div><span class="small muted" style="display:flex;align-items:center;gap:6px"><span class="dot" style="background:${AGE_COLOR[b.key]}"></span>${esc(b.key === 'a90p' ? '90+ days' : b.label)}</span><b${b.key === 'a90p' && b.cents ? ' style="color:var(--bad)"' : ''}>${b.cents ? usd(b.cents) : '—'}</b></div>`).join('')}</div></div>` : '';
+  // Unbilled by age and by category share a row; Who pays and Recent
+  // activity each take the full width.
+  const pair = [aging, categories].filter(Boolean);
   return `${standing}
 ${openLines}
-<div class="row2"><div class="half">${whoPays(ctx, deal, owners, d)}</div>${side ? `<div class="half">${side}</div>` : ''}</div>
+${pair.length ? `<div class="pair${pair.length === 1 ? ' one' : ''}">${pair.join('')}</div>` : ''}
+${whoPays(ctx, deal, owners, d)}
 ${invoices}
+${activity(deal, d, group)}
 ${docsPopup(ctx, dealLines)}`;
 }
