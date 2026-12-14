@@ -1,4 +1,4 @@
-// Dashboard screen: the whole firm, or one deal (?deal=). Bars are plain
+// Dashboard screen: the whole firm (one deal's view is on the Deals screen). Bars are plain
 // HTML so they follow the light/dark and Campfire themes with no library.
 import { layout, esc, cfLink, themeSegmented } from './ui.js';
 import { AGING } from './dashboard.js';
@@ -10,7 +10,8 @@ const shortDate = (iso) => {
   return y ? `${m}/${d}/${y}` : '';
 };
 const pill = (text, style) => `<span class="pill" style="${style}">${esc(text)}</span>`;
-const dealHref = (deal) => `/dashboard?deal=${encodeURIComponent(deal)}`;
+// A deal's page is its dashboard on Deals; lines with no Deals tag are exceptions on the queue.
+const dealHref = (deal) => (deal === 'No deal' ? '/?state=exception' : `/deals?deal=${encodeURIComponent(deal)}`);
 
 // Aging runs green → amber → orange → red: older is worse.
 const AGE_COLOR = { a30: 'var(--good)', a60: 'var(--warn)', a90: 'var(--accent)', a90p: 'var(--bad)' };
@@ -90,8 +91,6 @@ const csvHref = (view, deal) => `/dashboard.csv?view=${view}${deal ? `&deal=${en
 export function dashboardPage(ctx, d, { invoicesError = null } = {}) {
   const k = d.kpis;
   const embedded = Boolean(ctx.embed);
-  const options = [`<option value="">All deals</option>`, ...d.deals.map((n) => `<option value="${esc(n)}"${n === d.deal ? ' selected' : ''}>${esc(n)}</option>`)].join('');
-  const picker = `<form method="get" action="/dashboard" class="inline dash-pick"><label class="filter" style="min-width:220px"><span>Deal</span><select name="deal">${options}</select></label><button class="btn sm" type="submit">Show</button></form>`;
   const errBanner = invoicesError ? `<div class="banner bad">Couldn't read invoices from Campfire, so invoiced and collected amounts are missing: ${esc(invoicesError)}</div>` : '';
 
   const kpis = `<div class="dash-kpis">
@@ -105,7 +104,7 @@ ${kpi('Outstanding', usd0(k.outstandingCents), k.overdueCents ? `${usd0(k.overdu
   const stageBars = barsCard('Where unbilled stands', 'What has to happen before each amount can be invoiced.', d.stages.map((s) => ({ label: s.stage, labelHtml: pill(s.stage, STAGE_STYLE[s.stage]), cents: s.cents, color: 'var(--accent)' })));
 
   let body;
-  if (!d.deal) {
+  {
     const dealRows = d.byDeal.map((r) => `<tr><td><a href="${esc(dealHref(r.deal))}">${esc(r.deal)}</a></td><td class="num">${usd(r.unbilledCents)}</td>${AGING.map((b) => `<td class="num${b.key === 'a90p' && r.aging[b.key] ? ' bad' : ''}">${r.aging[b.key] ? usd(r.aging[b.key]) : '<span class="muted">—</span>'}</td>`).join('')}<td class="num">${usd(r.invoicedCents)}</td><td class="num">${usd(r.collectedCents)}</td><td class="num${r.overdueCents ? ' bad' : ''}">${usd(r.outstandingCents)}</td></tr>`).join('');
     const tot = (key) => d.byDeal.reduce((t, r) => t + r[key], 0);
     const custRows = d.byCustomer.map((r) => `<tr><td>${esc(r.customer)}</td><td class="num">${usd(r.toInvoiceCents)}</td><td class="num">${usd(r.invoicedCents)}</td><td class="num">${usd(r.collectedCents)}</td><td class="num">${usd(r.outstandingCents)}</td><td class="num${r.overdueCents ? ' bad' : ''}">${r.overdueCents ? usd(r.overdueCents) : '<span class="muted">—</span>'}</td></tr>`).join('');
@@ -113,20 +112,11 @@ ${kpi('Outstanding', usd0(k.outstandingCents), k.overdueCents ? `${usd0(k.overdu
 <div class="dash-row">${agingCard(d)}${stageBars}${collectionCard('Invoiced by deal', d.byDeal.filter((r) => r.invoicedCents).slice(0, 8).map((r) => ({ ...r, label: r.deal, labelHtml: `<a href="${esc(dealHref(r.deal))}">${esc(r.deal)}</a>` })))}</div>
 ${tableCard({ id: 'by-deal', title: 'By deal', note: 'Click a deal for its lines and invoices.', head: `<th>Deal</th><th class="num">Unbilled</th>${AGING.map((b) => `<th class="num">${esc(b.label)}</th>`).join('')}<th class="num">Invoiced</th><th class="num">Collected</th><th class="num">Outstanding</th>`, rows: dealRows, foot: d.byDeal.length ? `<td>Total</td><td class="num">${usd(tot('unbilledCents'))}</td>${AGING.map((b) => `<td class="num">${usd(d.byDeal.reduce((t, r) => t + r.aging[b.key], 0))}</td>`).join('')}<td class="num">${usd(tot('invoicedCents'))}</td><td class="num">${usd(tot('collectedCents'))}</td><td class="num">${usd(tot('outstandingCents'))}</td>` : '', csv: csvHref('deals'), empty: 'No deals with unbilled or invoiced amounts.' })}
 ${tableCard({ id: 'by-customer', title: 'By billback customer', note: '“To invoice” is each customer\'s share of unbilled lines that bill back (not Expense lines or exceptions).', head: '<th>Customer</th><th class="num">To invoice</th><th class="num">Invoiced</th><th class="num">Collected</th><th class="num">Outstanding</th><th class="num">Past due</th>', rows: custRows, csv: csvHref('customers'), empty: 'No billback customers yet.' })}`;
-  } else {
-    const lineRows = d.unbilled.slice().sort((a, b) => (b.age ?? 0) - (a.age ?? 0)).map((r) => `<tr><td>${r.billId ? cfLink('bill', r.billId, r.billNumber, embedded) : esc(r.billNumber)}<div class="small muted">Line ${esc(r.lineId)}</div></td><td>${esc(r.vendorName || '')}</td><td>${esc(shortDate(r.billDate))}</td><td class="num${r.bucket === 'a90p' ? ' bad' : ''}">${r.age ?? ''}</td><td class="wrap">${esc(r.description || '')}</td><td>${esc(r.category)}</td><td>${pill(r.stage, STAGE_STYLE[r.stage])}</td><td class="num">${usd(r.cents)}</td></tr>`).join('');
-    const invRows = d.invoiced.map((r) => `<tr><td>${cfLink('invoice', r.invoiceId, r.number, embedded)}</td><td>${esc(shortDate(r.date))}</td><td>${esc(r.customer)}</td><td>${pill(statusLabel(r.status), STATUS_STYLE[r.status] || 'background:var(--hover);color:var(--nav-ink)')}</td><td class="num">${usd(r.cents)}</td><td class="num">${usd(r.paidCents)}</td><td class="num${r.overdue ? ' bad' : ''}">${usd(r.dueCents)}</td></tr>`).join('');
-    const cats = barsCard('Unbilled by recharge category', '', d.categories.map((c) => ({ label: c.category, cents: c.cents })));
-    body = `<p class="sub" style="margin:0"><a href="/dashboard">← All deals</a> · <a href="/deals?deal=${encodeURIComponent(d.deal)}">Deal setup</a></p>
-${kpis}
-<div class="dash-row">${agingCard(d)}${stageBars}${cats}</div>
-${tableCard({ id: 'deal-lines', title: 'Unbilled lines', note: 'Oldest first. For split lines, the amount is the part not yet invoiced.', head: '<th>Bill</th><th>Vendor</th><th>Bill date</th><th class="num">Age (days)</th><th>Description</th><th>Category</th><th>Stage</th><th class="num">Amount</th>', rows: lineRows, foot: d.unbilled.length ? `<td colspan="7">Total</td><td class="num">${usd(k.unbilledCents)}</td>` : '', csv: csvHref('unbilled', d.deal), empty: 'Nothing unbilled for this deal.' })}
-${tableCard({ id: 'deal-invoices', title: 'Invoices', note: 'Amounts are this deal\'s lines on each invoice; payments are spread over an invoice\'s lines by amount.', head: '<th>Invoice</th><th>Date</th><th>Customer</th><th>Status</th><th class="num">Amount</th><th class="num">Collected</th><th class="num">Outstanding</th>', rows: invRows, foot: d.invoiced.length ? `<td colspan="4">Total</td><td class="num">${usd(k.invoicedCents)}</td><td class="num">${usd(k.collectedCents)}</td><td class="num">${usd(k.outstandingCents)}</td>` : '', csv: csvHref('invoices', d.deal), empty: 'No invoices for this deal yet.' })}`;
   }
 
   return layout({
-    active: 'dashboard', title: d.deal ? `Dashboard · ${d.deal}` : 'Dashboard', ctx, scripts: ['/static/dashboard.js'],
-    body: `${STYLE}<div class="head"><div><h1 class="title">${d.deal ? esc(d.deal) : 'Dashboard'}</h1><p class="sub">${d.deal ? `What's unbilled on ${esc(d.deal)}, and what's been invoiced and collected.` : 'What\'s unbilled and how old it is, and what\'s been invoiced and collected.'}</p></div><div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">${themeSegmented(ctx.theme, ctx.path)}${picker}</div></div>${errBanner}${body}`,
+    active: 'dashboard', title: 'Dashboard', ctx, scripts: ['/static/dashboard.js'],
+    body: `${STYLE}<div class="head"><div><h1 class="title">Dashboard</h1><p class="sub">What's unbilled and how old it is, and what's been invoiced and collected. Click a deal for its own page.</p></div><div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">${themeSegmented(ctx.theme, ctx.path)}</div></div>${errBanner}${body}`,
   });
 }
 

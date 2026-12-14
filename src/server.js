@@ -878,6 +878,11 @@ async function handle(req, res) {
   // ---- Screens and actions need a signed-in user
   if (req.method === 'GET' && (url.pathname === '/dashboard' || url.pathname === '/dashboard.csv')) {
     if (!user) return redirect(res, '/login');
+    // One deal's view lives on Deals now; old links (bookmarks, the guide) forward there.
+    if (url.pathname === '/dashboard' && url.searchParams.get('deal')) {
+      const name = url.searchParams.get('deal');
+      return redirect(res, name === 'No deal' ? '/?state=exception' : `/deals?deal=${encodeURIComponent(name)}`);
+    }
     const ctx = await screenContext(user);
     let invoices = [];
     let invoicesError = null;

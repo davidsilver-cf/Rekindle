@@ -1,7 +1,7 @@
 // The Deals screen's dashboard for one deal: where its money stands (waiting,
 // approved, invoiced, collected, outstanding), its open lines (click one for
-// the bill's documents), who pays and its splits over time, unbilled by
-// category, its invoices and recent activity. The setup form sits below it.
+// the bill's documents), who pays and its splits over time, unbilled by age
+// and by category, its invoices and recent activity. The setup form sits below it.
 import { esc, pill, typePill, usd, cfLink, splitPeriods } from './ui.js';
 import { fmtPct } from './format.js';
 import { dashboardData } from './dashboard.js';
@@ -35,6 +35,8 @@ a.tile:hover{border-color:var(--field-line);box-shadow:0 1px 0 var(--field-line)
 .dd .owner .nums{font-size:12px;color:var(--quiet);display:flex;gap:12px;flex-wrap:wrap}
 .dd .period{display:flex;gap:10px}
 .dd .period .body{flex:1;display:flex;flex-direction:column;gap:4px;min-width:0}
+.dd .ages{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+.dd .ages>div{display:flex;flex-direction:column;gap:2px;font-variant-numeric:tabular-nums}
 .dd .cat{display:grid;grid-template-columns:110px minmax(0,1fr) 84px;gap:10px;align-items:center;font-size:13px}
 .dd .event{display:flex;gap:10px;font-size:13px}
 .dd .event .dot{margin-top:5px}
@@ -168,7 +170,7 @@ ${tiles}${extra ? `<p class="small" style="margin:0">${extra}</p>` : ''}${ctx.in
     const backup = !l || l.time ? '<span class="small muted">Not needed</span>' : l.attachmentCount === 0 ? '<span class="chip" style="background:var(--warn-tint);color:var(--warn)">No backup</span>' : l.attachmentCount ? `<span class="small" style="color:var(--good);font-weight:600">${plural(l.attachmentCount, 'file')}</span>` : '<span class="small muted">—</span>';
     return `<tr${l ? ` class="openable" data-src="${esc(srcKey(l))}" data-line="${esc(l.lineId)}"` : ''}><td><div style="display:flex;flex-direction:column"><b>${esc(r.billNumber)}</b><span class="small muted">${esc(r.vendorName || '')}${r.vendorName ? ' · ' : ''}${esc(shortDate(r.billDate))}</span></div></td><td class="wrap">${esc(r.description || '')}</td><td>${esc(r.category)}</td><td class="num">${r.age === null ? '' : `${r.age} d`}</td><td>${backup}</td><td><span class="chip" style="${style}">${esc(label)}</span></td><td class="num"><b>${usd(r.cents)}</b></td></tr>`;
   }).join('');
-  const openLines = `<div class="card"><div class="cardhead"><h2>Open lines</h2><span class="small muted">${plural(d.unbilled.length, 'line')} · click one to see its bill's documents</span></div>
+  const openLines = `<div class="card"><div class="cardhead"><h2>Open lines</h2><span class="small muted">${plural(d.unbilled.length, 'line')} · click one to see its bill's documents${d.unbilled.length ? ` · <a href="/dashboard.csv?view=unbilled&amp;deal=${encodeURIComponent(deal.dealsTag)}">Export CSV</a>` : ''}</span></div>
 <div class="scroll"><table><thead><tr><th>Bill</th><th>Description</th><th>Category</th><th class="num">Age</th><th>Backup</th><th>Stage</th><th class="num">Amount</th></tr></thead>
 <tbody>${lineRows || '<tr><td colspan="7" class="muted">Nothing open for this deal.</td></tr>'}</tbody>
 ${lineRows ? `<tfoot><tr><td colspan="6">Total open</td><td class="num">${usd(k.unbilledCents)}</td></tr></tfoot>` : ''}</table></div></div>`;
@@ -180,12 +182,18 @@ ${lineRows ? `<tfoot><tr><td colspan="6">Total open</td><td class="num">${usd(k.
     const status = r.dueCents <= 0 ? ['Paid', 'background:var(--good-tint);color:var(--good)'] : r.overdue ? [`Past due ${r.daysPastDue} d`, 'background:var(--bad-tint);color:var(--bad)'] : ['Open', 'background:var(--hover);color:var(--nav-ink)'];
     return `<tr><td>${cfLink('invoice', r.invoiceId, r.number, Boolean(ctx.embed))}</td><td>${esc(r.customer)}</td><td>${esc(shortDate(r.date))}</td><td><span class="chip" style="${status[1]}">${esc(status[0])}</span></td><td class="num">${usd(r.cents)}</td><td class="num"${r.overdue ? ' style="color:var(--bad);font-weight:600"' : ''}>${r.dueCents > 0 ? usd(r.dueCents) : '—'}</td></tr>`;
   }).join('');
-  const invoices = `<div class="card"><div class="cardhead"><h2>Invoices</h2><span class="small muted">Billed ${usd(k.invoicedCents)} · collected ${usd(k.collectedCents)}</span></div>
+  const invoices = `<div class="card"><div class="cardhead"><h2>Invoices</h2><span class="small muted">Billed ${usd(k.invoicedCents)} · collected ${usd(k.collectedCents)}${d.invoiced.length ? ` · <a href="/dashboard.csv?view=invoices&amp;deal=${encodeURIComponent(deal.dealsTag)}">Export CSV</a>` : ''}</span></div>
 <div class="scroll"><table><thead><tr><th>Invoice</th><th>Billed to</th><th>Date</th><th>Status</th><th class="num">Amount</th><th class="num">Due</th></tr></thead>
 <tbody>${invRows || '<tr><td colspan="6" class="muted">No invoices carry this deal yet.</td></tr>'}</tbody>
 ${invRows ? `<tfoot><tr><td colspan="4">${plural(d.invoiced.length, 'invoice line')}</td><td class="num">${usd(k.invoicedCents)}</td><td class="num">${usd(k.outstandingCents)}</td></tr></tfoot>` : ''}</table></div></div>`;
 
-  const side = `${categories}${activity(deal, d, group)}`;
+  // Unbilled by age (days since the bill date): green to red, older is worse.
+  const AGE_COLOR = { a30: 'var(--good)', a60: 'var(--warn)', a90: 'var(--accent)', a90p: 'var(--bad)' };
+  const agedTotal = d.aging.reduce((t, b) => t + b.cents, 0);
+  const aging = agedTotal ? `<div class="card pad" style="gap:12px"><div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px"><h2>Unbilled by age</h2><span class="small muted">Days since the bill date</span></div>
+<div class="bar" role="img" aria-label="${esc(d.aging.filter((b) => b.cents).map((b) => `${b.label} ${usd(b.cents)}`).join(', '))}">${d.aging.filter((b) => b.cents).map((b) => `<div title="${esc(`${b.label}: ${usd(b.cents)}`)}" style="width:${(b.cents / agedTotal) * 100}%;background:${AGE_COLOR[b.key]}"></div>`).join('')}</div>
+<div class="ages">${d.aging.map((b) => `<div><span class="small muted" style="display:flex;align-items:center;gap:6px"><span class="dot" style="background:${AGE_COLOR[b.key]}"></span>${esc(b.label)}</span><b${b.key === 'a90p' && b.cents ? ' style="color:var(--bad)"' : ''}>${b.cents ? usd(b.cents) : '—'}</b></div>`).join('')}</div></div>` : '';
+  const side = `${aging}${categories}${activity(deal, d, group)}`;
   return `${standing}
 ${openLines}
 <div class="row2"><div class="half">${whoPays(ctx, deal, owners, d)}</div>${side ? `<div class="half">${side}</div>` : ''}</div>

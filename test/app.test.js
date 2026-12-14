@@ -241,11 +241,16 @@ test('dashboard: overview, per-deal drill-down and CSV', async () => {
   assert.match(page, /By deal/);
   assert.match(page, /\$1,000/); // invoiced
   assert.match(page, /\$400/); // collected
-  assert.match(page, /href="\/dashboard\?deal=Fund%20II"/);
-  const deal = await (await get('/dashboard?deal=Fund%20II', cookie)).text();
+  assert.match(page, /href="\/deals\?deal=Fund%20II"/, 'a deal links to its page on Deals');
+  assert.doesNotMatch(page, /dash-pick/, 'no deal picker on the firm-wide dashboard');
+  const old = await get('/dashboard?deal=Fund%20II', cookie);
+  assert.equal(old.status, 303);
+  assert.equal(old.headers.get('location'), '/deals?deal=Fund%20II', 'old links forward to the deal page');
+  assert.equal((await get('/dashboard?deal=No%20deal', cookie)).headers.get('location'), '/?state=exception');
+  const deal = await (await get('/deals?deal=Fund%20II', cookie)).text();
   assert.match(deal, /INV-0000009/);
-  assert.match(deal, /Partly paid/);
-  assert.match(deal, /Unbilled lines/);
+  assert.match(deal, /Unbilled by age/);
+  assert.match(deal, /dashboard\.csv\?view=invoices&amp;deal=Fund%20II/);
   const csv = await get('/dashboard.csv?view=invoices&deal=Fund%20II', cookie);
   assert.match(csv.headers.get('content-type'), /text\/csv/);
   const body = await csv.text();
