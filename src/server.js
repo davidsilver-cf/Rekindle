@@ -92,6 +92,18 @@ async function attachmentService() {
 }
 const reviewError = (err) => (err.status === 404 ? 'not found in Campfire, or not a billback record' : err.message);
 
+// Invoices carrying a Deals tag, for the Deals screen's dashboard (cached 2
+// minutes in campfire.js). A refusal shows as a note, never a broken page.
+async function dealInvoices() {
+  if (demoMode()) return { invoices: [] };
+  try {
+    return { invoices: await listInvoices({ keepGroup: (await loadConfig()).tagGroups.deals }) };
+  } catch (err) {
+    console.log(JSON.stringify({ event: 'deal_invoices_failed', error: err.message }));
+    return { invoices: [], invoicesError: err.message };
+  }
+}
+
 // Tag groups and their tags, for the time import's tag columns. Never blocks
 // an import: if Campfire won't list them, the columns just aren't offered.
 let tagGroupCache = null;
@@ -318,7 +330,7 @@ const SCREENS = {
     }
     return queuePage(ctx, flash, readFilters(s));
   },
-  '/deals': (ctx, url) => dealsPage(ctx, url.searchParams.get('deal'), url.searchParams.has('created')
+  '/deals': (ctx, url) => dealsPage({ ...ctx, setupOpen: url.searchParams.has('setup') }, url.searchParams.get('deal'), url.searchParams.has('created')
     ? { ok: true, text: url.searchParams.has('owners') ? 'Deal created in Campfire. Add its owners and shares below, then Save setup.' : 'Deal created in Campfire and set up. AP can code bills to it now.' }
     : url.searchParams.has('saved') ? { ok: true, text: 'Deal setup saved. The queue and approvals use it right away.' }
       : url.searchParams.has('renamed') ? { ok: true, text: 'Deal renamed, here and on its Deals tag in Campfire.' }
@@ -937,7 +949,7 @@ async function handle(req, res) {
 
   if (req.method === 'GET' && SCREENS[url.pathname]) {
     if (!user) return redirect(res, '/login');
-    return html(res, SCREENS[url.pathname]({ ...(await screenContext(user)), embed, theme: res.rekindleTheme, path: url.pathname + url.search, linkUrl: linkUrlFor(user, req), viewToken: makeViewToken(user) }, url));
+    return html(res, SCREENS[url.pathname]({ ...(await screenContext(user)), ...(url.pathname === '/deals' ? await dealInvoices() : {}), embed, theme: res.rekindleTheme, path: url.pathname + url.search, linkUrl: linkUrlFor(user, req), viewToken: makeViewToken(user) }, url));
   }
 
   if (req.method === 'GET' && url.pathname === '/invoices/pdf') {
@@ -1472,7 +1484,7 @@ async function handle(req, res) {
     if (!user) return redirect(res, '/login');
     if (!isAdmin(user)) return send(res, 403, 'Only admins can rename or delete deals.');
     const form = req.method === 'POST' ? new URLSearchParams(await readBody(req)) : url.searchParams;
-    const ctx = { ...(await screenContext(user)), embed, theme: res.rekindleTheme, path: '/deals' };
+    const ctx = { ...(await screenContext(user)), ...(await dealInvoices()), embed, theme: res.rekindleTheme, path: '/deals' };
     const deal = ctx.config.deals.find((d) => d.dealsTagId === Number(form.get('deal')));
     if (!deal) return send(res, 400, 'Unknown deal.');
     const store = await getStore();
@@ -1594,7 +1606,7 @@ async function handle(req, res) {
     const deal = config.deals.find((d) => d.dealsTagId === Number(form.get('deal')));
     if (!deal) return send(res, 400, 'Unknown deal.');
     const date = form.get('date') || '';
-    const fail = async (text) => html(res, dealsPage({ ...(await screenContext(user)), embed, theme: res.rekindleTheme, path: '/deals' }, deal.dealsTag, { ok: false, split: true, text }), 400);
+    const fail = async (text) => html(res, dealsPage({ ...(await screenContext(user)), ...(await dealInvoices()), embed, theme: res.rekindleTheme, path: '/deals' }, deal.dealsTag, { ok: false, split: true, text }), 400);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return fail('Pick the date the new split starts.');
     const split = newSplitRows(form, date, config.allocations.filter((a) => a.dealsTagId === deal.dealsTagId));
     if (!split) return fail('Add at least one new owner.');

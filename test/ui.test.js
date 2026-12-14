@@ -125,3 +125,34 @@ test('allocation splits over time: periods from effective dates, and Change the 
   assert.match(page, /Splits over time/);
   assert.match(page, /action="\/deals\/change-split"/);
 });
+
+test('Deals: a set-up deal shows its dashboard, with setup folded below', async () => {
+  const { dealGroups, withStatus } = await import('../src/approvals.js');
+  const c = ctx();
+  const groups = withStatus(dealGroups(c.plan, c.config), new Map(), new Map());
+  const tag = { id: 1027965, group: 46588, name: 'Fund II', is_deleted: false };
+  const invoices = [
+    { id: 9, invoice_number: 'INV-0000009', invoice_date: '2026-10-01', due_date: '2026-10-31', client_name: 'Fund II Main (CUST-0000002)', total_amount: '1000.00', amount_paid: '400.00', amount_due: '600.00', status: 'partially_paid', lines: [{ amount: '1000.00', tags: [tag] }] },
+  ];
+  const page = dealsPage({ ...c, admin: true, approvers: new Map(), groups, invoices }, 'Fund II');
+  assert.match(page, /Where Fund II's \$[\d,.]+ stands/);
+  assert.match(page, /Waiting for approval/);
+  assert.match(page, /INV-0000009/);
+  assert.match(page, /Past due \d+ d/);
+  assert.match(page, /Splits over time/);
+  assert.match(page, /<tr class="openable" data-src="bill:/, 'open lines open the documents pop-up');
+  assert.match(page, /<dialog class="docs"/);
+  assert.match(page, /<details class="card setup-panel" id="setup">/, 'setup folded by default');
+  assert.match(page, /Open-ended rows total 100% · OK/, 'setup still on the page');
+  const open = dealsPage({ ...c, admin: true, approvers: new Map(), groups, invoices, setupOpen: true }, 'Fund II');
+  assert.match(open, /<details class="card setup-panel" id="setup" open>/);
+  assert.match(open, /id="change-split"/);
+});
+
+test('Deals: a deal needing setup shows the setup, not a dashboard', () => {
+  const c = ctx();
+  const config = { ...c.config, deals: c.config.deals.map((d) => (d.dealsTag === 'Fund II' ? { ...d, billingType: null } : d)) };
+  const page = dealsPage({ ...c, config, admin: true, approvers: new Map(), groups: [], invoices: [] }, 'Fund II');
+  assert.doesNotMatch(page, /stands<\/h2>/);
+  assert.doesNotMatch(page, /setup-panel/);
+});

@@ -3,6 +3,7 @@
 import { fmtPct, fmtAmount } from './format.js';
 import { fromCents } from './engine.js';
 import { docsPopup, srcKey } from './review-ui.js';
+import { dealDashboard, DEAL_CSS } from './deal-ui.js';
 
 export const esc = (v) =>
   String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -404,7 +405,8 @@ export function dealsPage(ctx, selected, flash = null, draft = null) {
     return layout({ active: 'deals', title: 'Deals', ctx, body: `<h1 class="title">Deals</h1><p class="sub">No Deals tags found in Campfire yet.</p>${ctx.admin ? '<div><a class="btn primary" href="/deals/new">New deal</a></div>' : ''}` });
   }
   const pendingBy = new Map();
-  for (const l of plan.lines) if (l.dealsTag) pendingBy.set(l.dealsTag, (pendingBy.get(l.dealsTag) || 0) + 1);
+  const centsBy = new Map();
+  for (const l of plan.lines) if (l.dealsTag) { pendingBy.set(l.dealsTag, (pendingBy.get(l.dealsTag) || 0) + 1); centsBy.set(l.dealsTag, (centsBy.get(l.dealsTag) || 0) + l.amountCents); }
   const needs = deals.filter((d) => !d.billingType);
   const deal = deals.find((d) => d.dealsTag === selected) || needs[0] || deals[0];
 
@@ -416,7 +418,7 @@ export function dealsPage(ctx, selected, flash = null, draft = null) {
         : d.billingType === 'Allocation'
           ? (d.allocation ? `Allocation · ${d.allocation.name}` : `Allocation · ${config.allocations.filter((a) => a.dealsTagId === d.dealsTagId).length} owners`)
           : d.billingType === 'Expense' ? 'Expense · not billed back' : `${d.billingType} · bills ${d.customer?.name ?? '—'}`;
-      return `<a class="dealrow${d === deal ? ' on' : ''}" href="/deals?deal=${encodeURIComponent(d.dealsTag)}"${d === deal ? ' aria-current="true"' : ''}><b>${esc(d.dealsTag)}</b><span${!d.billingType ? ' style="color:var(--bad);font-weight:600"' : ''}>${esc(summary)}${n ? ` · ${n} pending line${n === 1 ? '' : 's'}` : ''}</span></a>`;
+      return `<a class="dealrow${d === deal ? ' on' : ''}" href="/deals?deal=${encodeURIComponent(d.dealsTag)}"${d === deal ? ' aria-current="true"' : ''}><b>${esc(d.dealsTag)}</b><span${!d.billingType ? ' style="color:var(--bad);font-weight:600"' : ''}>${esc(summary)}${n ? ` · ${n} pending line${n === 1 ? '' : 's'} · ${usd(centsBy.get(d.dealsTag))} open` : ''}</span></a>`;
     })
     .join('');
 
@@ -443,8 +445,17 @@ export function dealsPage(ctx, selected, flash = null, draft = null) {
   }
 
   const flashHtml = flash ? `<div class="banner ${flash.ok ? 'good' : 'bad'}">${esc(flash.text)}</div>` : '';
+  // The setup (who pays, owners, splits, approver) sits under the deal's
+  // dashboard, folded away unless it's needed or asked for.
+  const setupParts = `${summary}${ctx.admin && deal.billingType === 'Allocation' && owners.length && !deal.allocation ? `<div id="change-split">${changeSplitForm(ctx, { action: '/deals/change-split', field: 'deal', id: deal.dealsTagId }, owners, flash)}</div>` : ''}${ctx.admin ? setupForm(ctx, deal, owners, draft, flash) : `<div class="banner demo">Only Rekindle admins can change a deal's setup. You're signed in as <b>${esc(ctx.user?.email || '')}</b>, which isn't in <code>REKINDLE_ADMINS</code>.</div>`}${approverCard(ctx, deal)}`;
+  const approver = ctx.approvers?.get(deal.dealsTagId);
+  const setupOpen = !deal.billingType || ctx.setupOpen || Boolean(flash) || Boolean(draft);
+  const setupSection = deal.billingType
+    ? `<style>${DEAL_CSS}</style><div class="dd">${dealDashboard(ctx, deal, owners)}
+<details class="card setup-panel" id="setup"${setupOpen ? ' open' : ''}><summary><span>Setup &amp; split</span><span class="small muted" style="font-weight:400">${esc(deal.billingType)}${approver ? ` · approver ${esc(approver)}` : ''} · ${setupOpen ? 'click to hide' : 'click to change who pays, owners and approver'}</span></summary><div class="setup-body">${setupParts}</div></details></div>`
+    : setupParts;
   return layout({
-    active: 'deals', title: 'Deals', ctx, scripts: ['/static/deals.js'],
+    active: 'deals', title: 'Deals', ctx, scripts: ['/static/deals.js', '/static/docs.js'],
     body: `${flashHtml}<div class="head"><div><h1 class="title">Deals</h1><p class="sub">Every Deals tag in ${ctx.demo ? 'the demo data' : 'Campfire'}. Its billing type decides who gets invoiced.</p></div>
 <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">${ctx.admin ? '<a class="btn" href="/deals/import">Import</a><a class="btn primary" href="/deals/new">New deal</a>' : ''}${needs.length ? pill(`${needs.length} need${needs.length === 1 ? 's' : ''} setup`, 'background:var(--bad-tint);color:var(--bad);font-size:13px;padding:6px 12px') : pill('All deals set up', 'background:var(--good-tint);color:var(--good);font-size:13px;padding:6px 12px')}</div></div>
 <div class="split"><div class="card side" style="overflow:hidden"><div class="cardhead"><span class="small muted"><b>${deals.length} deals</b></span></div>${list}</div>
@@ -458,7 +469,7 @@ export function dealsPage(ctx, selected, flash = null, draft = null) {
 <div><span class="small muted">Billing group</span><div>${billingGroupControl(ctx, deal)}</div></div>
 <div><span class="small muted">Setup</span><div class="small">${esc(SETUP_SOURCE[deal.source] || '')}</div></div>
 <div><span class="small muted">Campfire Deals tag</span><div class="small">ID ${esc(deal.dealsTagId)}</div></div></div>
-${summary}${ctx.admin && deal.billingType === 'Allocation' && owners.length && !deal.allocation ? changeSplitForm(ctx, { action: '/deals/change-split', field: 'deal', id: deal.dealsTagId }, owners, flash) : ''}${ctx.admin ? setupForm(ctx, deal, owners, draft, flash) : `<div class="banner demo">Only Rekindle admins can change a deal's setup. You're signed in as <b>${esc(ctx.user?.email || '')}</b>, which isn't in <code>REKINDLE_ADMINS</code>.</div>`}${approverCard(ctx, deal)}</div></div>`,
+${setupSection}</div></div>`,
   });
 }
 
