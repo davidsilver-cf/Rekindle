@@ -282,7 +282,7 @@ export function queuePage(ctx, flash, requested = readFilters(new URLSearchParam
         ? `<input type="checkbox" name="line" value="${esc(l.lineId)}" form="stamp-form" class="pick" aria-label="Select line ${esc(l.lineId)}">`
         : `<input type="checkbox" disabled aria-label="Line ${esc(l.lineId)} cannot be stamped">`;
       const docs = !l.time && l.billId ? ` <a class="small docs-link" data-src="${esc(srcKey(l))}" data-line="${esc(l.lineId)}" href="/review?src=${esc(srcKey(l))}" title="See the bill's documents beside its lines">${l.attachmentCount === 0 ? 'No backup' : 'Docs'}</a>` : '';
-      return `<tr class="openable" data-src="${esc(srcKey(l))}" data-line="${esc(l.lineId)}"><td class="check">${box}</td><td>${sourceLink(l, Boolean(ctx.embed))}${docs}</td><td class="muted">${l.time ? 'Time' : esc(l.lineId)}</td><td class="wrap">${esc(l.description)}</td><td class="wrap">${esc(l.dealsTag ?? '—')}</td>
+      return `<tr class="openable" data-src="${esc(srcKey(l))}" data-line="${esc(l.lineId)}"><td class="check">${box}</td><td>${sourceLink(l, Boolean(ctx.embed))}${docs}</td><td class="wrap">${esc(l.description)}</td><td class="wrap">${esc(l.dealsTag ?? '—')}</td>
 <td>${typePill(l.billingType)}</td><td>${customerCell(l)}</td><td>${pill(STATES[st], STATE_STYLE[st])}</td><td class="num">${usd(l.amountCents)}</td></tr>`;
     })
     .join('');
@@ -296,7 +296,7 @@ export function queuePage(ctx, flash, requested = readFilters(new URLSearchParam
     : `<button class="btn" type="button" disabled title="${ctx.demo ? 'Demo mode' : 'Turn on REKINDLE_WRITE to stamp'}">Stamp (${why})</button>`;
 
   const filterBar = `<form class="filters" method="get" action="/" role="search">
-<label class="filter grow"><span>Search</span><input type="search" name="q" value="${esc(filters.q)}" placeholder="Bill, description, deal, line"></label>
+<label class="filter grow"><span>Search</span><input type="search" name="q" value="${esc(filters.q)}" placeholder="Bill, description, deal"></label>
 ${select('state', 'Status', filters.state, Object.entries(STATES))}
 ${select('type', 'Billing type', filters.type, uniq(plan.lines.map((l) => l.billingType)).map((t) => [t, t]))}
 ${select('deal', 'Deal', filters.deal, uniq(plan.lines.map((l) => l.dealsTag)).map((t) => [t, t]))}
@@ -315,9 +315,9 @@ ${select('bill', 'Bill', filters.bill, uniq(plan.lines.map((l) => l.billNumber))
 </div>
 <div class="card">${filterBar}
 <div class="selbar"><span>Showing <b>${shown.length}</b> of ${plan.lines.length} lines · ${usd(shownCents)}</span>${canStamp ? '<span id="sel-count" aria-live="polite"></span>' : ''}</div>
-<div class="scroll"><table><thead><tr><th class="check">${canStamp ? '<input type="checkbox" id="select-all" aria-label="Select all lines shown that can be stamped">' : ''}</th><th>Bill</th><th>Line</th><th>Description</th><th>Deals tag</th><th>Billing type</th><th>Billback customer</th><th>Status</th><th class="num">Amount</th></tr></thead>
-<tbody>${rows || `<tr><td colspan="9" class="muted">${active ? 'No lines match these filters.' : 'No pending lines.'}</td></tr>`}</tbody>
-<tfoot><tr><td></td><td colspan="7">${active ? 'Total shown' : 'Total'}</td><td class="num">${usd(shownCents)}</td></tr></tfoot></table></div></div>
+<div class="scroll"><table><thead><tr><th class="check">${canStamp ? '<input type="checkbox" id="select-all" aria-label="Select all lines shown that can be stamped">' : ''}</th><th>Bill</th><th>Description</th><th>Deals tag</th><th>Billing type</th><th>Billback customer</th><th>Status</th><th class="num">Amount</th></tr></thead>
+<tbody>${rows || `<tr><td colspan="8" class="muted">${active ? 'No lines match these filters.' : 'No pending lines.'}</td></tr>`}</tbody>
+<tfoot><tr><td></td><td colspan="6">${active ? 'Total shown' : 'Total'}</td><td class="num">${usd(shownCents)}</td></tr></tfoot></table></div></div>
 ${docsPopup(ctx, shown)}
 <p class="sub">Click a line to see its bill's documents beside its lines. Only lines marked To stamp can be selected. Rekindle only fills a blank Billing Type or a missing Billback Customer tag; anything AP set by hand stays as entered.</p>`,
   });
