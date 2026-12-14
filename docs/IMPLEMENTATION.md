@@ -2,7 +2,7 @@
 
 # Rekindle Implementation Guide
 
-December 12, 2026 · David Silver · See also the [Roadmap](ROADMAP.md)
+December 14, 2026 · David Silver · See also the [Roadmap](ROADMAP.md)
 
 ## Overview
 
@@ -273,7 +273,7 @@ The finance team's routine is: clear exceptions on the Billback Queue, get deals
 | Screen | What it shows | What you do there |
 | --- | --- | --- |
 | Dashboard | The firm at a glance: **Unbilled** (with line count and oldest age), **Unbilled over 90 days**, **Invoiced**, **Collected** and **Outstanding** (with the past-due part); unbilled by age (0–30, 31–60, 61–90, over 90 days since the bill date); where unbilled stands (needs setup, waiting for approval, approved, awaiting reclass); invoiced vs collected by deal; tables **By deal** and **By billback customer**. Pick a deal (dropdown, or click it) for its unbilled lines, oldest first, and its invoices with status and amount collected | Spot old unbilled amounts and past-due invoices; filter any table and **Export CSV**; open an invoice in Campfire from a deal's page |
-| Billback Queue | Every Pending line on 13190: deal, billing type, who it bills, status | Fix exceptions; select lines and **Stamp** any the webhook missed; **Review for approval** |
+| Billback Queue | Every Pending line on 13190: deal, billing type, who it bills, status; a **Docs** link on each bill (**No backup** when nothing is attached) | Click a line to see its bill's documents beside its lines; fix exceptions; select lines and **Stamp** any the webhook missed; **Review for approval** |
 | Deals | Every Deals tag and its setup; a red count of deals needing setup | Set up new deals; pick each Allocation deal's own split ($ or %) or saved allocation; set approvers; **Rename or delete** a deal; **Import** deal setup and splits from a CSV file (admins) |
 | Allocations | Saved allocations: owners with $ and %, splits over time, the deals using each | Create one, change its split from a date, edit, or delete one that no deal uses and that has never split an invoiced or reclassed line (admins) |
 | Approvals | The run grouped by deal, with each deal's total and status | Approvers **Approve** or **Send back** with a note; click a line count to see the lines |
@@ -282,6 +282,12 @@ The finance team's routine is: clear exceptions on the Billback Queue, get deals
 | Reclass | Expense lines, and expensed customers' shares (for example "5% for Management Co of $12,000"), waiting to move off 13190, and Reclass history | Tick lines, pick the JE date, **Reclass selected**, confirm; Retry or resolve a run that didn't finish |
 | Settings | The Campfire connection, admins, reclass accounts, people linked from Campfire | Connect or disconnect; add or remove admins; unlink people (admins) |
 
+**Seeing a bill's documents**
+
+Click any line on the Billback Queue (anywhere except its checkbox and links) to open a pop-up: the bill's lines on the left, with the one you clicked highlighted, and the files attached to the bill in Campfire on the right (the vendor invoice, or a card receipt synced from Ramp or Brex). PDFs and images show in place; a bill with several files has a tab for each, and **Download** and **Open in a new tab** are always there. **‹ ›** (or the ← → keys) move to the previous or next bill on the queue as filtered, and Esc closes it.
+
+A bill with nothing attached shows **No backup**, on its Docs link and in the pop-up. That's a warning only: the lines can still be approved and invoiced. Attach the receipt to the bill in Campfire and it shows the next time the pop-up opens. Rekindle reads the files from Campfire each time and doesn't keep copies (it holds recently viewed files in memory for speed); it only shows files attached to bills with a 13190 line, and only PDFs and images are displayed in place. Anything else, such as a Word or HTML file, can only be downloaded.
+
 Inside Campfire's own records:
 
 - **A bill** shows a **Rekindle billback** panel: each 13190 line's deal, billing type, status, who it's billed to and its invoice number. **Open in Rekindle** (header menu) opens the queue filtered to that bill.
@@ -289,7 +295,7 @@ Inside Campfire's own records:
 
 **Month-end routine**
 
-1. Billback Queue: check Exceptions is 0. A deal tag that **needs setup** links straight to its setup.
+1. Billback Queue: check Exceptions is 0. A deal tag that **needs setup** links straight to its setup. Click any bill marked **No backup** to check whether its receipt should be attached in Campfire before it's invoiced.
 2. Time: import the period's hours and **Post** them, so they're approved and invoiced with the deals' expenses.
 3. Click **Review for approval**; each approver approves their deals.
 4. Invoices: create invoices for the customers you're ready to bill (each invoice carries only approved deals' lines; the confirmation page lists what's left off) and check the totals against the queue. To invoice one Billing group at a time (for example Fund deals separately from Deal deals), pick it in the **Billing group** filter first: amounts and invoices then include only that group's deals, and the rest wait for their own invoices. Set the **Invoice date** first if they should be dated earlier (for example month-end); the due date follows the terms from that date, and the confirmation page flags a backdated date so you can check the period isn't locked.
@@ -363,6 +369,11 @@ Most problems show as a red banner in Rekindle or a line in Render's **Logs**; m
 | Invoice or journal entry links open the wrong site or a "not found" page | The customer's Campfire isn't at app.meetcampfire.com | Set `CAMPFIRE_APP_URL` on Render to the address in their browser bar when they're in Campfire (e.g. `https://app.meetcampfire.com`) |
 | Inside Campfire, clicking an invoice or journal entry number does nothing | Campfire's frame blocks links that change the Campfire page | Open the same screen on Rekindle's own site (links open in a new tab there), and report it so the links can be switched to open a new tab |
 | Invoices: **Not linked to a Campfire customer** | The Billback Customer tag has no customer attached, and no Campfire customer has exactly the same name (Rekindle matches by name when the link is missing) | Rename the customer or the tag so the names match, or attach the customer to the tag in Campfire's tag settings |
+| Document pop-up: **Couldn't load the documents**, or Render's Logs show `review_file_failed` with a Campfire 401 or 403 on `/ca/api/file/…` | The app's token isn't allowed to download files | Check the app's Bills and Journal Entries permissions (Step 3b) and Reconnect; keep `CAMPFIRE_API_KEY` meanwhile. Campfire's file download endpoint isn't yet confirmed as supported for apps |
+| Docs links never say **No backup**; the pop-up shows **📎 Checking…** | Campfire's bill list doesn't include each bill's attachments, so Rekindle only finds out when the pop-up opens | Expected; the pop-up still shows the files and the warning |
+| Document pop-up: a PDF shows blank inside Campfire | The browser won't show a PDF inside Campfire's frame | **Open in a new tab**, or use Rekindle's own site; report it so a built-in PDF viewer can be added |
+| Document pop-up: "can't be shown here" | The file isn't a PDF or image (for example a Word or HTML file) | **Download** it, or open the bill in Campfire |
+| Document pop-up: "too large to preview" | The file is over 25 MB | **Download** it |
 | First page takes a minute | Free Render plan was asleep | Normal on free; use a paid instance |
 
 ## Reference
@@ -402,6 +413,7 @@ Most problems show as a red banner in Rekindle or a line in Render's **Logs**; m
 | `/campfire/manage` | The app's Manage URL |
 | `/campfire/panel/bill/<id>`, `/campfire/panel/invoice/<id>` | Panels inside Campfire |
 | `/webhooks/campfire` | Bill webhook |
+| `/review`, `/review/attachments`, `/review/file` | A bill's documents: the pop-up's no-script page, its file list, and the files themselves (signed-in users; only files on bills and journal entries with a 13190 line) |
 | `/deals/import`, `/deals/import/template.csv` | Import deal setup and splits from a CSV file, and its template (admins) |
 | `/time`, `/time/import`, `/time/import/template.csv` | Time entries, the time import and its template (admins) |
 | `POST /api/time` | Time entries as JSON from other tools (personal API key) |
