@@ -293,10 +293,11 @@ A bill with nothing attached shows **No backup**, on its Docs link and in the po
 Click a deal on the Dashboard or on **Deals** to see how its billback is going. Every amount comes from its open lines and the Campfire invoices that carry its Deals tag.
 
 - **Where it stands:** a bar and five tiles: **Waiting for approval** (with the oldest line's age; click it for those lines on the queue), **Approved · ready** (click for Invoices), **Invoiced**, **Collected** (as a share of invoiced) and **Outstanding**, with any amount past due in red. Amounts that need setup or are waiting to be reclassed are noted under the tiles.
-- **Open lines:** each line still to invoice, with its age, whether its bill has backup attached, and its stage. Click one for the bill's documents.
+- **Open lines:** each line still to invoice, with its age, whether its bill has backup attached, and its stage. Click one for the bill's documents; **Export CSV** downloads them.
+- **Unbilled by age** and **Unbilled by category**, side by side: what's unbilled 0–30, 31–60, 61–90 and 90+ days since the bill date (90+ in red), and the unbilled total for each recharge category.
 - **Who pays:** each owner's share, and what they have unbilled, invoiced and still due. **Splits over time** lists every split with its dates, the one in force marked. **Change the split** and **Edit owners** open the setup.
-- **Unbilled by age**: 0–30, 31–60, 61–90 and over 90 days since the bill date, with over 90 in red.
-- **Unbilled by category**, **Recent activity** (bills on the queue, invoices created, the latest approval or send-back with its note) and the deal's **Invoices**, with Open, Paid or Past due. Open lines and Invoices each have **Export CSV**.
+- **Invoices:** every invoice carrying the deal, with Open, Paid or Past due and what's still due. **Export CSV** downloads them.
+- **Recent activity:** bills on the queue, invoices created, and the latest approval or send-back with its note.
 - **Setup & split**, at the bottom: who pays, owners and dates, the approver. It opens by itself for a deal that needs setup and after a save. A deal that isn't set up yet shows only its setup.
 
 If Campfire refuses the invoice read, the dashboard says so and shows Invoiced, Collected and Outstanding as $0; the rest still works.
