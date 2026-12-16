@@ -58,13 +58,15 @@ export const readViewToken = (value) => readSession(value, Date.now(), 'view');
 // site and Rekindle inside Campfire each keep their own sign-in. An older
 // unpartitioned session cookie is cleared: browsers send it inside Campfire
 // too, where it would win over the person Campfire signed in (e.g. the
-// access-token admin instead of the deal's approver).
+// access-token admin instead of the deal's approver). The clear comes FIRST:
+// Firefox keeps one jar per site and ignores Partitioned, so a clear sent
+// after the new cookie would delete it and sign the person straight out.
 export function sessionCookie(value, req, maxAge = TTL_SECONDS) {
   const https = req.headers['x-forwarded-proto'] === 'https';
   if (!https) return [`${SESSION_COOKIE}=${value}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAge}`];
   return [
-    `${SESSION_COOKIE}=${value}; HttpOnly; SameSite=None; Secure; Partitioned; Path=/; Max-Age=${maxAge}`,
     `${SESSION_COOKIE}=; HttpOnly; SameSite=None; Secure; Path=/; Max-Age=0`,
+    `${SESSION_COOKIE}=${value}; HttpOnly; SameSite=None; Secure; Partitioned; Path=/; Max-Age=${maxAge}`,
   ];
 }
 

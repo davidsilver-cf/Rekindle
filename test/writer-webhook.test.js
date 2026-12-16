@@ -120,7 +120,7 @@ test('stamping selected lines only changes those lines', async () => {
 test('session cookie: partitioned over HTTPS (in Campfire or not) with the old unpartitioned one cleared, Lax over plain HTTP', async () => {
   const { sessionCookie } = await import('../src/session.js');
   for (const headers of [{ 'x-forwarded-proto': 'https' }, { 'x-forwarded-proto': 'https', 'sec-fetch-dest': 'iframe' }]) {
-    const [set, clear] = sessionCookie('v', { headers });
+    const [clear, set] = sessionCookie('v', { headers }); // clear first: Firefox ignores Partitioned
     assert.match(set, /^rekindle_session=v; HttpOnly; SameSite=None; Secure; Partitioned; Path=\/; Max-Age=\d+$/);
     assert.equal(clear, 'rekindle_session=; HttpOnly; SameSite=None; Secure; Path=/; Max-Age=0');
   }

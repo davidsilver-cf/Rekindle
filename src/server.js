@@ -506,7 +506,9 @@ async function handle(req, res) {
     // would win over the new choice.
     const attrs = `HttpOnly; Path=/; ${https ? 'SameSite=None; Secure; Partitioned' : 'SameSite=Lax'}`;
     const cookie = set === 'light' || set === 'dark' ? `${THEME_COOKIE}=${set}; ${attrs}; Max-Age=31536000` : `${THEME_COOKIE}=; ${attrs}; Max-Age=0`;
-    const cookies = https ? [cookie, `${THEME_COOKIE}=; HttpOnly; Path=/; SameSite=None; Secure; Max-Age=0`] : [cookie];
+    // The clear goes first: Firefox ignores Partitioned, so a clear after the
+    // new cookie would delete it.
+    const cookies = https ? [`${THEME_COOKIE}=; HttpOnly; Path=/; SameSite=None; Secure; Max-Age=0`, cookie] : [cookie];
     return redirect(res, to, { 'Set-Cookie': cookies });
   }
 
