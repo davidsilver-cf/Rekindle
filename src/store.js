@@ -21,6 +21,9 @@ VALUES ($1, $2, $3, now())
 ON CONFLICT (deals_tag_id) DO UPDATE SET approver_email = EXCLUDED.approver_email, updated_by = EXCLUDED.updated_by, updated_at = now()`,
   latest: `SELECT DISTINCT ON (deals_tag_id) deals_tag_id, fingerprint, decision, actor_email, note, amount_cents, line_prints, created_at
 FROM approvals ORDER BY deals_tag_id, created_at DESC, id DESC`,
+  latestByLine: `SELECT DISTINCT ON (a.deals_tag_id, l.line_id) a.deals_tag_id, l.line_id, a.id
+FROM approvals a CROSS JOIN LATERAL unnest(a.line_ids) AS l(line_id) ORDER BY a.deals_tag_id, l.line_id, a.created_at DESC, a.id DESC`,
+  decisionsById: `SELECT id, deals_tag_id, fingerprint, decision, actor_email, note, amount_cents, line_prints, created_at FROM approvals WHERE id = ANY($1::bigint[])`,
   record: `INSERT INTO approvals (deals_tag_id, fingerprint, decision, actor_email, note, amount_cents, line_ids, line_prints)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
   audit: 'INSERT INTO audit_log (actor_email, action, detail) VALUES ($1, $2, $3)',
@@ -183,6 +186,14 @@ export function memoryStore() {
       for (const d of decisions) {
         const cur = out.get(d.deals_tag_id);
         if (!cur || d.seq > cur.seq) out.set(d.deals_tag_id, d);
+      }
+      return out;
+    },
+    async latestLineDecisions() {
+      const out = new Map();
+      for (const d of decisions) {
+        if (!out.has(d.deals_tag_id)) out.set(d.deals_tag_id, new Map());
+        for (const id of d.lineIds) out.get(d.deals_tag_id).set(String(id), d);
       }
       return out;
     },
@@ -496,6 +507,20 @@ export async function postgresStore(connectionString) {
     async latestDecisions() {
       const { rows } = await q(SQL.latest);
       return new Map(rows.map((r) => [Number(r.deals_tag_id), { ...r, deals_tag_id: Number(r.deals_tag_id), amount_cents: Number(r.amount_cents) }]));
+    },
+    // deal -> line ID (text) -> the latest decision covering that line.
+    async latestLineDecisions() {
+      const { rows } = await q(SQL.latestByLine);
+      const ids = [...new Set(rows.map((r) => String(r.id)))];
+      const found = ids.length ? (await q(SQL.decisionsById, [ids])).rows : [];
+      const byId = new Map(found.map((r) => [String(r.id), { ...r, deals_tag_id: Number(r.deals_tag_id), amount_cents: Number(r.amount_cents) }]));
+      const out = new Map();
+      for (const r of rows) {
+        const deal = Number(r.deals_tag_id);
+        if (!out.has(deal)) out.set(deal, new Map());
+        out.get(deal).set(String(r.line_id), byId.get(String(r.id)) || null);
+      }
+      return out;
     },
     async recordDecision(d) {
       await q(SQL.record, [d.dealsTagId, d.fingerprint, d.decision, d.actorEmail, d.note || null, d.amountCents, d.lineIds, JSON.stringify(d.linePrints || {})]);

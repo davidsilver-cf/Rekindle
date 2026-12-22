@@ -1,7 +1,8 @@
 // Server-rendered screens for the Rekindle prototype. No framework, no build step.
 // Every value from Campfire or config is escaped before it reaches the page.
 import { fmtPct, fmtAmount } from './format.js';
-import { fromCents } from './engine.js';
+import { fromCents, customersFor } from './engine.js';
+import { groupsInDates, inBillDates } from './approvals.js';
 import { docsPopup, srcKey } from './review-ui.js';
 import { dealDashboard, DEAL_CSS } from './deal-ui.js';
 
@@ -229,10 +230,11 @@ export const STATE_STYLE = {
   exception: 'background:var(--bad-tint);color:var(--bad)',
 };
 
-// Filters come from the query string: q, bill, deal, type, state.
+// Filters come from the query string: q, bill, deal, type, state, bill dates.
 export function readFilters(params) {
   const get = (k) => (params.get(k) || '').trim().slice(0, 200);
-  return { q: get('q'), bill: get('bill'), deal: get('deal'), type: get('type'), state: get('state'), review: get('review') };
+  const day = (k) => (/^\d{4}-\d{2}-\d{2}$/.test(get(k)) ? get(k) : '');
+  return { q: get('q'), bill: get('bill'), deal: get('deal'), type: get('type'), state: get('state'), review: get('review'), from: day('from'), to: day('to') };
 }
 
 export function filterLines(lines, f) {
@@ -242,6 +244,7 @@ export function filterLines(lines, f) {
     (!f.deal || l.dealsTag === f.deal) &&
     (!f.type || l.billingType === f.type) &&
     (!f.state || lineState(l) === f.state) &&
+    inBillDates(l, f) &&
     (!q || [l.billNumber, l.description, l.dealsTag, l.lineId, l.rechargeCategory].some((v) => String(v ?? '').toLowerCase().includes(q))));
 }
 
@@ -252,21 +255,21 @@ const select = (name, label, current, options) =>
 
 const uniq = (xs) => [...new Set(xs.filter(Boolean))].sort();
 
-function reviewBanner(ctx, g) {
+function reviewBanner(ctx, g, f) {
   const [label, style] = APPROVAL[g.status];
-  const held = ctx.plan.lines.filter((l) => l.dealsTag === g.deal.dealsTag && (l.exception || l.billingType === 'Expense')).length;
+  const held = ctx.plan.lines.filter((l) => l.dealsTag === g.deal.dealsTag && inBillDates(l, f) && (l.exception || l.billingType === 'Expense')).length;
   return `<div class="card pad review" style="gap:12px;border-color:var(--accent)">
 <div style="display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px;align-items:flex-start">
 <div><span class="small muted">Reviewing for approval</span><h2 style="font-size:18px;margin-top:4px">${esc(g.deal.dealsTag)} · ${usd(g.cents)}</h2>
-<p class="sub" style="margin:4px 0 0">${g.lines.length} line${g.lines.length === 1 ? '' : 's'} in this approval${held ? ` · ${held} held back (exception or expense) and not included` : ''} · Approver: ${esc(g.approver || 'an admin')}</p></div>
-<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">${pill(label, style)}<a class="btn sm" href="/approvals#deal-${esc(g.deal.dealsTagId)}">Back to approvals</a></div></div>
-${g.status === 'approved' ? '' : decisionCell(ctx, g)}</div>`;
+<p class="sub" style="margin:4px 0 0">${g.lines.length} line${g.lines.length === 1 ? '' : 's'} in this approval${datesText(f) ? ` · ${esc(datesText(f))}` : ''}${held ? ` · ${held} held back (exception or expense) and not included` : ''} · Approver: ${esc(g.approver || 'an admin')}</p></div>
+<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">${pill(label, style)}<a class="btn sm" href="/approvals${datesQuery(f, '?')}#deal-${esc(g.deal.dealsTagId)}">Back to approvals</a></div></div>
+${g.status === 'approved' ? '' : decisionCell(ctx, g, f)}</div>`;
 }
 
 export function queuePage(ctx, flash, requested = readFilters(new URLSearchParams())) {
   const { plan } = ctx;
   // Drill-through from Approvals: show exactly the lines in that deal's approval.
-  const review = requested.review ? (ctx.groups || []).find((g) => String(g.deal.dealsTagId) === requested.review) : null;
+  const review = requested.review ? groupsInDates(ctx.groups || [], requested).find((g) => String(g.deal.dealsTagId) === requested.review) : null;
   const filters = review ? { ...requested, deal: review.deal.dealsTag, review: '' } : { ...requested, review: '' };
   const exceptions = plan.lines.filter((l) => l.exception);
   const toStamp = plan.lines.filter((l) => lineState(l) === 'to_stamp');
@@ -302,11 +305,13 @@ ${select('state', 'Status', filters.state, Object.entries(STATES))}
 ${select('type', 'Billing type', filters.type, uniq(plan.lines.map((l) => l.billingType)).map((t) => [t, t]))}
 ${select('deal', 'Deal', filters.deal, uniq(plan.lines.map((l) => l.dealsTag)).map((t) => [t, t]))}
 ${select('bill', 'Bill', filters.bill, uniq(plan.lines.map((l) => l.billNumber)).map((t) => [t, t]))}
+<label class="filter" style="min-width:150px"><span>Bill date from</span><input type="date" name="from" value="${esc(filters.from || '')}"></label>
+<label class="filter" style="min-width:150px"><span>Bill date to</span><input type="date" name="to" value="${esc(filters.to || '')}"></label>
 <div class="filter-actions"><button class="btn" type="submit">Apply</button>${active ? '<a class="btn" href="/">Clear</a>' : ''}</div></form>`;
 
   return layout({
     active: 'queue', title: 'Billback Queue', ctx, scripts: ['/static/queue.js', '/static/docs.js'],
-    body: `${flashHtml}${review ? reviewBanner(ctx, review) : ''}<div class="head"><div><h1 class="title">Billback Queue</h1><p class="sub">Deal expenses waiting to be billed back.</p></div>
+    body: `${flashHtml}${review ? reviewBanner(ctx, review, filters) : ''}<div class="head"><div><h1 class="title">Billback Queue</h1><p class="sub">Deal expenses waiting to be billed back.</p></div>
 <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">${stampButtons}<a class="btn primary" href="/approvals">Review for approval</a></div></div>
 <div class="grid4">
 <a class="card kpi link" href="/"><span>Pending lines</span><strong>${usd(plan.totals.pendingCents)}</strong><span>${plan.lines.length} lines</span></a>
@@ -489,43 +494,55 @@ const APPROVAL = {
   waiting: ['Waiting', 'background:var(--warn-tint);color:var(--warn)'],
   approved: ['Approved', 'background:var(--good-tint);color:var(--good)'],
   sent_back: ['Sent back', 'background:var(--bad-tint);color:var(--bad)'],
+  partial: ['Partly approved', 'background:var(--accent-tint);color:var(--accent-dark)'],
   changed: ['Changed since approval', 'background:var(--warn-tint);color:var(--warn)'],
 };
+// The bill dates being looked at, in words, as a query and as form fields.
+const datesText = (f) => (!f?.from && !f?.to ? '' : f.from === f.to ? `bill date ${f.from}` : f.from && f.to ? `bill dates ${f.from} to ${f.to}` : f.from ? `bill dates from ${f.from}` : `bill dates to ${f.to}`);
+const datesQuery = (f, lead = '&amp;') => { const q = ['from', 'to'].filter((k) => f?.[k]).map((k) => `${k}=${esc(f[k])}`).join('&amp;'); return q ? lead + q : ''; };
+const dateFields = (f) => ['from', 'to'].filter((k) => f?.[k]).map((k) => `<input type="hidden" name="${k}" value="${esc(f[k])}">`).join('');
 const when = (d) => new Date(d).toLocaleString('en-US', { timeZone: 'America/New_York', dateStyle: 'medium', timeStyle: 'short' }) + ' ET';
 
-function decisionCell(ctx, g) {
+function decisionCell(ctx, g, f = {}) {
   const parts = [];
-  if (g.decision) {
-    const verb = g.decision.decision === 'approved' ? 'Approved' : 'Sent back';
-    parts.push(`<span class="small muted">${verb} by ${esc(g.decision.actor_email)} · ${esc(when(g.decision.created_at))}${g.status === 'changed' ? ' (before lines changed)' : ''}</span>`);
-    if (g.decision.note) parts.push(`<span class="small">“${esc(g.decision.note)}”</span>`);
+  const last = g.lastDecision;
+  if (last) {
+    const verb = last.decision === 'approved' ? 'Approved' : 'Sent back';
+    parts.push(`<span class="small muted">${verb} by ${esc(last.actor_email)} · ${esc(when(last.created_at))}${g.status === 'changed' ? ' (before lines changed)' : ''}</span>`);
+    if (last.note) parts.push(`<span class="small">“${esc(last.note)}”</span>`);
   }
+  if (g.status !== 'approved' && g.openLines.length < g.lines.length) parts.push(`<span class="small muted">${g.lines.length - g.openLines.length} of ${g.lines.length} lines already approved</span>`);
   if (g.canDecide && g.status !== 'approved') {
     parts.push(`<form class="decide" method="post" action="/approvals/decide">
-<input type="hidden" name="deal" value="${esc(g.deal.dealsTagId)}"><input type="hidden" name="fingerprint" value="${esc(g.fingerprint)}">
+<input type="hidden" name="deal" value="${esc(g.deal.dealsTagId)}"><input type="hidden" name="fingerprint" value="${esc(g.openPrint)}">${dateFields(f)}
 <label class="sr" for="note-${esc(g.deal.dealsTagId)}" style="font-size:12px;color:var(--quiet)">Note (optional)</label>
 <textarea id="note-${esc(g.deal.dealsTagId)}" name="note" rows="1" maxlength="500" style="min-height:36px;padding:8px 10px;border:1px solid var(--field-line);border-radius:8px;font:inherit;font-size:13px"></textarea>
-<div class="row"><button class="btn primary sm" type="submit" name="decision" value="approved">Approve ${usd(g.cents)}</button><button class="btn sm" type="submit" name="decision" value="sent_back">Send back</button></div></form>`);
+<div class="row"><button class="btn primary sm" type="submit" name="decision" value="approved">Approve ${usd(g.openCents)}</button><button class="btn sm" type="submit" name="decision" value="sent_back">Send back</button></div></form>`);
   } else if (!g.canDecide && g.status !== 'approved') {
     parts.push(`<span class="small muted">Waiting on ${esc(g.approver || 'an admin')}</span>`);
   }
   return `<div class="decide">${parts.join('')}</div>`;
 }
 
-export function approvalsPage(ctx, flash) {
-  const { plan } = ctx;
-  const groups = ctx.groups || [];
+export function approvalsPage(ctx, flash, f = {}) {
+  const dated = Boolean(f.from || f.to);
+  // With bill dates picked, everything on the page is those dates' lines only.
+  const customers = dated ? customersFor(ctx.plan, (l) => inBillDates(l, f)) : ctx.plan.customers;
+  const plan = { ...ctx.plan, customers, totals: { ...ctx.plan.totals, billedCents: dated ? customers.reduce((t, c) => t + c.cents, 0) : ctx.plan.totals.billedCents } };
+  const groups = groupsInDates(ctx.groups || [], f);
+  const mine = groups.filter((g) => g.canDecide && g.openLines.length);
+  const mineCents = mine.reduce((t, g) => t + g.openCents, 0);
   const ready = groups.length > 0 && groups.every((g) => g.status === 'approved');
-  const approvedCents = groups.filter((g) => g.status === 'approved').reduce((s, g) => s + g.cents, 0);
+  const approvedCents = groups.reduce((s, g) => s + g.cents - g.openCents, 0);
   const billed = plan.totals.billedCents || 1;
   const largest = Math.max(1, ...plan.customers.map((c) => c.cents));
 
   const dealRows = groups
     .map((g) => {
       const [label, style] = APPROVAL[g.status];
-      return `<tr id="deal-${esc(g.deal.dealsTagId)}"><td><a href="/deals?deal=${encodeURIComponent(g.deal.dealsTag)}" title="Deal setup"><b>${esc(g.deal.dealsTag)}</b></a><div class="small muted"><a href="/?review=${esc(g.deal.dealsTagId)}" title="See the lines in this approval">${g.lines.length} line${g.lines.length === 1 ? '' : 's'}</a> · ${esc(g.deal.billingType)}</div></td>
+      return `<tr id="deal-${esc(g.deal.dealsTagId)}"><td><a href="/deals?deal=${encodeURIComponent(g.deal.dealsTag)}" title="Deal setup"><b>${esc(g.deal.dealsTag)}</b></a><div class="small muted"><a href="/?review=${esc(g.deal.dealsTagId)}${datesQuery(f)}" title="See the lines in this approval">${g.lines.length} line${g.lines.length === 1 ? '' : 's'}</a> · ${esc(g.deal.billingType)}</div></td>
 <td class="wrap">${g.approver ? esc(g.approver) : '<span class="muted">Admin (no approver set)</span>'}</td>
-<td class="num">${usd(g.cents)}</td><td>${pill(label, style)}</td><td style="white-space:normal">${decisionCell(ctx, g)}</td></tr>`;
+<td class="num">${usd(g.cents)}</td><td>${pill(label, style)}</td><td style="white-space:normal">${decisionCell(ctx, g, f)}</td></tr>`;
     })
     .join('');
 
@@ -545,11 +562,16 @@ export function approvalsPage(ctx, flash) {
 
   return layout({
     active: 'approvals', title: 'Review & approve', ctx,
-    body: `${flashHtml}${storeNote}<div class="head"><div><span class="small muted">Approvals › Current run</span><h1 style="margin-top:6px">Billback run · ${usd(plan.totals.billedCents)}</h1><p class="sub">Each deal's approver signs off on that deal. Invoices can go out once every deal is approved.</p></div>
-${ready ? '<a class="btn primary" href="/invoices">All approved · preview invoices</a>' : `<span class="pill" style="background:var(--warn-tint);color:var(--warn);font-size:13px;padding:6px 12px">${usd(approvedCents)} of ${usd(groups.reduce((s, g) => s + g.cents, 0))} approved</span>`}</div>
+    body: `${flashHtml}${storeNote}<div class="head"><div><span class="small muted">Approvals › ${dated ? esc(datesText(f)[0].toUpperCase() + datesText(f).slice(1)) : 'Current run'}</span><h1 style="margin-top:6px">Billback run · ${usd(plan.totals.billedCents)}</h1><p class="sub">Each deal's approver signs off on that deal. ${dated ? 'Only lines in these bill dates are shown, and approving covers only them.' : 'Approving covers all of a deal\'s open lines; pick bill dates to approve only those.'}</p></div>
+${ready ? `<a class="btn primary" href="/invoices${datesQuery(f, '?')}">All approved · preview invoices</a>` : `<span class="pill" style="background:var(--warn-tint);color:var(--warn);font-size:13px;padding:6px 12px">${usd(approvedCents)} of ${usd(groups.reduce((s, g) => s + g.cents, 0))} approved</span>`}</div>
 <div class="card"><div class="cardhead"><h2>Approval by deal</h2><span class="small muted">${groups.filter((g) => g.status === 'approved').length} of ${groups.length} deals approved</span></div>
+<form class="filters" method="get" action="/approvals" role="search">
+<label class="filter" style="min-width:150px"><span>Bill date from</span><input type="date" name="from" value="${esc(f.from || '')}"></label>
+<label class="filter" style="min-width:150px"><span>Bill date to</span><input type="date" name="to" value="${esc(f.to || '')}"></label>
+<div class="filter-actions"><button class="btn" type="submit">Apply</button>${dated ? '<a class="btn" href="/approvals">Clear</a>' : ''}</div></form>
+${mine.length > 1 ? `<div class="selbar"><span>${mine.length} deals waiting for you${dated ? ` · ${esc(datesText(f))}` : ''}</span><form method="post" action="/approvals/approve-all" class="inline">${mine.map((g) => `<input type="hidden" name="item" value="${esc(g.deal.dealsTagId)}:${esc(g.openPrint)}">`).join('')}${dateFields(f)}<button class="btn primary sm" type="submit">Approve all ${mine.length} deals · ${usd(mineCents)}</button></form></div>` : ''}
 <div class="scroll"><table><thead><tr><th>Deal</th><th>Approver</th><th class="num">Amount</th><th>Status</th><th>Decision</th></tr></thead>
-<tbody>${dealRows || '<tr><td colspan="5" class="muted">Nothing waiting for approval.</td></tr>'}</tbody></table></div></div>
+<tbody>${dealRows || `<tr><td colspan="5" class="muted">${dated ? 'No lines to approve in these bill dates.' : 'Nothing waiting for approval.'}</td></tr>`}</tbody></table></div></div>
 <div class="split"><div class="card wide"><div class="cardhead"><h2>Amount owed by billback customer</h2><span class="small muted">${plan.customers.length} customers</span></div>
 <div class="scroll"><table><thead><tr><th>Billback customer</th><th>Share of run</th><th class="num">%</th><th class="num">Amount</th></tr></thead><tbody>${custRows || '<tr><td colspan="4" class="muted">Nothing to bill.</td></tr>'}</tbody>
 <tfoot><tr><td colspan="2">Total</td><td class="num">100%</td><td class="num">${usd(plan.totals.billedCents)}</td></tr></tfoot></table></div></div>
@@ -655,7 +677,7 @@ ${groups.length ? `<label class="filter"><span>Billing group</span><select name=
     })
     .join('');
 
-  // Preview: every line for this customer; lines from deals not yet approved
+  // Preview: every line for this customer; lines not yet approved
   // are marked and left out of Total due.
   const pendingFor = pick ? ctx.waiting?.get(pick.customer.name) : null;
   const previewLine = (s, pending) => {
@@ -686,7 +708,7 @@ ${groups.length ? `<label class="filter"><span>Billing group</span><select name=
 
   return layout({
     active: 'invoices', title: 'Invoices', ctx, scripts: ['/static/queue.js'],
-    body: `${flashHtml}${setupNote}<div class="head"><div><h1 class="title">Create invoices</h1><p class="sub">One invoice per billback customer, with the lines from approved deals. Lines from deals not yet approved wait for a later invoice.</p></div>
+    body: `${flashHtml}${setupNote}<div class="head"><div><h1 class="title">Create invoices</h1><p class="sub">One invoice per billback customer, with its approved lines. Lines not yet approved wait for a later invoice.</p></div>
 ${canCreate ? `<form id="create-form" method="post" action="/invoices/confirm" class="inline">${filterInputs(f)}<label class="filter" style="min-width:160px"><span>Invoice date</span><input type="date" name="date" value="${esc(todayLocal())}" required></label><button class="btn primary" type="submit" id="stamp-selected" data-verb="Create">Create selected</button></form>` : `<button class="btn primary" type="button" disabled title="${esc(why)}">Create selected</button>`}</div>
 ${why && ctx.admin ? `<p class="sub" style="margin:0">${esc(why)}</p>` : ''}
 ${groupBar}${filterNote}
@@ -711,7 +733,7 @@ export function confirmInvoicesPage(ctx, chosen, date = null) {
     active: 'invoices', title: 'Confirm invoices', ctx,
     body: `<div><span class="small muted">Invoices › Confirm</span><h1 style="margin-top:6px">Create ${chosen.length} invoice${chosen.length === 1 ? '' : 's'} · ${usd(total)}</h1>
 <p class="sub">This creates real invoices in Campfire, attaches each PDF, and marks the source bill lines Billed. It can't be undone from Rekindle; a mistake is fixed by voiding the invoice in Campfire.</p></div>
-${unapproved ? `<div class="banner demo">Only lines from approved deals are invoiced. ${unapproved === 1 ? 'One customer also has' : `${unapproved} customers also have`} lines from deals not approved yet; those are left off and stay for a later invoice.</div>` : ''}
+${unapproved ? `<div class="banner demo">Only approved lines are invoiced. ${unapproved === 1 ? 'One customer also has' : `${unapproved} customers also have`} lines not approved yet; those are left off and stay for a later invoice.</div>` : ''}
 ${date && date < todayLocal() ? `<div class="banner demo"><b>Backdated to ${esc(date)}.</b> The invoices post in that period; make sure it isn't locked in Campfire.</div>` : ''}
 <form method="post" action="/invoices/create" class="card">${date ? `<input type="hidden" name="date" value="${esc(date)}">` : ''}${filterInputs(ctx.invoiceFilter)}<div class="scroll"><table><thead><tr><th>Customer</th><th>Invoice lines</th><th>Invoice date</th><th>Due date</th><th class="num">Amount</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
 <div class="pad" style="flex-direction:row;gap:8px">${blocked ? '<span class="no">Fix the problems above first.</span>' : `<button class="btn primary" type="submit" name="confirm" value="yes">Create ${chosen.length} invoice${chosen.length === 1 ? '' : 's'} in Campfire</button>`}<a class="btn" href="/invoices${invoiceFilterQuery(ctx.invoiceFilter) ? `?${invoiceFilterQuery(ctx.invoiceFilter)}` : ''}">Cancel</a></div></form>`,

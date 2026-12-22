@@ -138,12 +138,13 @@ async function callTool(name, args, caller, deps) {
   if (name === 'unbilled_by_deal') {
     if (!admin) return fail('Unbilled amounts need an admin key.');
     const { plan, groups } = await deps.plan();
-    const approved = new Set((groups || []).filter((g) => g.status === 'approved').map((g) => g.deal?.dealsTag));
+    const status = new Map((groups || []).map((g) => [g.deal?.dealsTag, g.status]));
+    const partly = new Set((groups || []).filter((g) => g.status !== 'approved' && [...(g.lineStatus?.values() || [])].includes('approved')).map((g) => g.deal?.dealsTag));
     const byDeal = new Map();
     for (const l of plan.lines) {
       const deal = l.dealsTag || 'No deal';
       if (a.deal && norm(deal) !== norm(a.deal)) continue;
-      if (!byDeal.has(deal)) byDeal.set(deal, { deal, unbilledCents: 0, timeCents: 0, timeHours: 0, lines: 0, oldest: null, approved: approved.has(deal), exceptions: 0 });
+      if (!byDeal.has(deal)) byDeal.set(deal, { deal, unbilledCents: 0, timeCents: 0, timeHours: 0, lines: 0, oldest: null, approved: status.get(deal) === 'approved', partlyApproved: partly.has(deal), exceptions: 0 });
       const d = byDeal.get(deal);
       const open = l.exception ? l.amountCents : l.billTo.filter((b) => !b.invoiced).reduce((t, b) => t + b.cents, 0) || (l.billingType === 'Expense' ? l.amountCents : 0);
       d.unbilledCents += open;
@@ -154,7 +155,7 @@ async function callTool(name, args, caller, deps) {
     }
     const deals = [...byDeal.values()].sort((x, y) => y.unbilledCents - x.unbilledCents);
     const text = deals.length
-      ? deals.map((d) => `${d.deal}: ${usd(d.unbilledCents)} unbilled (${d.lines} line${d.lines === 1 ? '' : 's'}${d.timeHours ? `, incl. ${fmtHours(d.timeHours)} of time = ${usd(d.timeCents)}` : ''}), oldest ${d.oldest || '—'}, ${d.approved ? 'approved' : 'waiting for approval'}${d.exceptions ? `, ${d.exceptions} exception${d.exceptions === 1 ? '' : 's'}` : ''}`).join('\n')
+      ? deals.map((d) => `${d.deal}: ${usd(d.unbilledCents)} unbilled (${d.lines} line${d.lines === 1 ? '' : 's'}${d.timeHours ? `, incl. ${fmtHours(d.timeHours)} of time = ${usd(d.timeCents)}` : ''}), oldest ${d.oldest || '—'}, ${d.approved ? 'approved' : d.partlyApproved ? 'partly approved' : 'waiting for approval'}${d.exceptions ? `, ${d.exceptions} exception${d.exceptions === 1 ? '' : 's'}` : ''}`).join('\n')
       : 'Nothing unbilled.';
     return ok(text, { deals });
   }

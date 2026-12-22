@@ -42,7 +42,7 @@ import { connectionLoaded, connection, saveConnection, clearConnection, loadConn
 import { getStore, StoreError, ShareTakenError } from './store.js';
 
 const campfireApi = { createInvoice, uploadFile, getBill, updateBill, getInvoice, updateInvoice, createJournalEntry, entityInvoiceMessage, entityLogo, fetchLogo };
-import { dealGroups, withStatus, canDecide, customerReady } from './approvals.js';
+import { dealGroups, withStatus, canDecide, customerReady, groupsInDates, inBillDates, approvedLineIds } from './approvals.js';
 import { startInvoice, advanceRun, prepareInvoice, retagRun, paymentInfoFor, logoFor, rebuildPdf, todayET, productId } from './invoicing.js';
 import { buildInvoicePdf, invoiceFilename } from './invoice-pdf.js';
 
@@ -270,8 +270,8 @@ async function screenContext(user) {
   const store = await getStore();
   const [config, bills, invoiced, reclassed] = await Promise.all([loadConfig(), loadBills(), store.invoicedShares(), store.reclassedLines()]);
   const plan = planBills(bills, config, { invoiced, reclassed });
-  const [approvers, decisions, runs, reclassAccounts, reclassRuns, timeReady] = await Promise.all([store.getApprovers(), store.latestDecisions(), store.listRuns(30), store.getReclassAccounts(), store.listReclass(30), store.listTimeEntries ? store.listTimeEntries({ status: 'imported' }).then((x) => x.filter((e) => !e.time_run_id).length) : 0]);
-  const groups = withStatus(dealGroups(plan, config), approvers, decisions).map((g) => ({ ...g, canDecide: canDecide(user, g) }));
+  const [approvers, decisions, lineDecisions, runs, reclassAccounts, reclassRuns, timeReady] = await Promise.all([store.getApprovers(), store.latestDecisions(), store.latestLineDecisions(), store.listRuns(30), store.getReclassAccounts(), store.listReclass(30), store.listTimeEntries ? store.listTimeEntries({ status: 'imported' }).then((x) => x.filter((e) => !e.time_run_id).length) : 0]);
+  const groups = withStatus(dealGroups(plan, config), approvers, decisions, lineDecisions).map((g) => ({ ...g, canDecide: canDecide(user, g) }));
   const readiness = new Map(plan.customers.map((c) => [c.customer.name, customerReady(c, plan, groups)]));
   return {
     config,
@@ -342,14 +342,19 @@ const SCREENS = {
     return allocationsPage(ctx, { selected: s.get('a'), creating: s.has('new'), flash: text ? { ok: true, text } : null });
   },
   '/approvals': (ctx, url) => {
-    const r = url.searchParams.get('result');
+    const s = url.searchParams;
+    const r = s.get('result');
+    const { from, to } = invoiceFilter(s);
+    const done = Number(s.get('n')) || 0;
+    const skipped = Number(s.get('skipped')) || 0;
     const flash = {
+      approved_all: { ok: !skipped, text: `Approved ${done} deal${done === 1 ? '' : 's'}.${skipped ? ` ${skipped} not approved because ${skipped === 1 ? 'its' : 'their'} lines changed while you were looking. Review and approve again.` : ''}` },
       approved: { ok: true, text: 'Approved.' },
       sent_back: { ok: true, text: 'Sent back.' },
       changed: { ok: false, text: 'The lines for that deal changed while you were looking. Review the new amounts and decide again.' },
       denied: { ok: false, text: "You're not the approver for that deal." },
     }[r] || null;
-    return approvalsPage(ctx, flash);
+    return approvalsPage(ctx, flash, { from, to });
   },
   '/invoices': (ctx, url) => {
     const s = url.searchParams;
@@ -448,18 +453,17 @@ export function filterQuery(f) {
   return ['group', 'from', 'to', 'cust'].filter((k) => f?.[k]).map((k) => `${k}=${encodeURIComponent(f[k])}`).join('&');
 }
 
-// What can be invoiced now: only lines from approved deals, within the
+// What can be invoiced now: only approved lines, within the
 // filters (billing group, bill date range, customer). Each customer's amount,
-// lines and PDF count only those; lines from deals not yet approved are
+// lines and PDF count only those; lines not yet approved are
 // listed as waiting and stay for a later invoice, and lines outside the
 // filters stay for their own invoices.
 function invoiceView(ctx, filter = {}) {
   const f = typeof filter === 'string' ? { group: filter } : { group: '', from: '', to: '', cust: '', ...filter };
   const group = f.group;
   const groupOf = new Map(ctx.config.deals.map((d) => [d.dealsTag, d.billingGroup ? String(d.billingGroup.id) : 'none']));
-  const inDates = (l) => (!f.from || (l.billDate || '') >= f.from) && (!f.to || (l.billDate || '') <= f.to);
-  const inGroup = (l) => (!group || groupOf.get(l.dealsTag) === String(group)) && inDates(l);
-  const approved = new Set((ctx.groups || []).filter((g) => g.status === 'approved').flatMap((g) => g.lines.map((l) => l.lineId)));
+  const inGroup = (l) => (!group || groupOf.get(l.dealsTag) === String(group)) && inBillDates(l, f);
+  const approved = approvedLineIds(ctx.groups);
   const ready = customersFor(ctx.plan, (l) => inGroup(l) && approved.has(l.lineId));
   const held = customersFor(ctx.plan, (l) => inGroup(l) && !approved.has(l.lineId));
   const byId = new Map(ctx.plan.lines.map((l) => [l.lineId, l]));
@@ -1652,24 +1656,41 @@ async function handle(req, res) {
     return redirect(res, `/deals?deal=${encodeURIComponent(deal.dealsTag)}`);
   }
 
-  if (req.method === 'POST' && url.pathname === '/approvals/decide') {
+  if (req.method === 'POST' && ['/approvals/decide', '/approvals/approve-all'].includes(url.pathname)) {
     if (!user) return redirect(res, '/login');
     const form = new URLSearchParams(await readBody(req));
-    const decision = form.get('decision');
+    const all = url.pathname === '/approvals/approve-all';
+    const decision = all ? 'approved' : form.get('decision');
     if (!['approved', 'sent_back'].includes(decision)) return send(res, 400, 'Unknown decision.');
+    // A decision covers the open lines the person was looking at: the deal's
+    // lines in these bill dates (all of them with no dates).
+    const { from, to } = invoiceFilter(form);
+    const dates = filterQuery({ from, to });
+    const back = (result) => redirect(res, `/approvals?result=${result}${dates ? `&${dates}` : ''}`);
     const ctx = await screenContext(user);
-    const g = ctx.groups.find((x) => x.deal.dealsTagId === Number(form.get('deal')));
-    if (!g) return redirect(res, '/approvals?result=changed');
-    if (!g.canDecide) return redirect(res, '/approvals?result=denied');
-    if (g.fingerprint !== form.get('fingerprint')) return redirect(res, '/approvals?result=changed');
+    const groups = groupsInDates(ctx.groups, { from, to });
     const store = await getStore();
-    const note = (form.get('note') || '').trim().slice(0, 500);
-    await store.recordDecision({
-      dealsTagId: g.deal.dealsTagId, fingerprint: g.fingerprint, decision, actorEmail: user.email,
-      note, amountCents: g.cents, lineIds: g.lines.map((l) => l.lineId), linePrints: g.linePrints,
-    });
-    await store.audit(user.email, decision, { deal: g.deal.dealsTag, amountCents: g.cents, lines: g.lines.map((l) => l.lineId) });
-    return redirect(res, `/approvals?result=${decision}`);
+    const decide = async (dealId, print, note = '') => {
+      const g = groups.find((x) => x.deal.dealsTagId === Number(dealId));
+      if (!g) return 'changed';
+      if (!g.canDecide) return 'denied';
+      if (!g.openLines.length || g.openPrint !== print) return 'changed';
+      const lineIds = g.openLines.map((l) => l.lineId);
+      await store.recordDecision({
+        dealsTagId: g.deal.dealsTagId, fingerprint: g.openPrint, decision, actorEmail: user.email,
+        note, amountCents: g.openCents, lineIds, linePrints: Object.fromEntries(lineIds.map((id) => [id, g.linePrints[id]])),
+      });
+      await store.audit(user.email, decision, { deal: g.deal.dealsTag, amountCents: g.openCents, lines: lineIds, ...(from || to ? { billDates: { from, to } } : {}) });
+      return decision;
+    };
+    if (!all) return back(await decide(form.get('deal'), form.get('fingerprint'), (form.get('note') || '').trim().slice(0, 500)));
+    let done = 0;
+    let skipped = 0;
+    for (const item of new Set(form.getAll('item'))) {
+      const [deal, print] = item.split(':');
+      if (await decide(deal, print) === 'approved') done++; else skipped++;
+    }
+    return back(`approved_all&n=${done}&skipped=${skipped}`);
   }
 
   if (req.method === 'POST' && url.pathname === '/run-now') {

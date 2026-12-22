@@ -1,6 +1,6 @@
-// Per-deal approval: group the run's lines by deal, fingerprint each group,
-// and match it against the latest decision so a change after approval
-// (new line, new amount, new split) sends the deal back to Waiting.
+// Approval, decided per deal and kept per line: an approver signs off all of a
+// deal's open lines, or only those in a range of bill dates. A changed amount
+// or split needs approving again; a new line waits without undoing the rest.
 import { createHash } from 'node:crypto';
 import { isAdmin } from './session.js';
 
@@ -25,27 +25,61 @@ export function dealGroups(plan, config) {
   }
   for (const g of groups.values()) {
     g.linePrints = Object.fromEntries(g.lines.map((l) => [l.lineId, linePrint(l)]));
-    const parts = Object.entries(g.linePrints).map(([id, p]) => `${id}:${p}`).sort();
-    g.fingerprint = createHash('sha256').update(parts.join('\n')).digest('hex').slice(0, 32);
+    g.fingerprint = printOf(g.lines, g.linePrints);
   }
   return [...groups.values()].sort((a, b) => b.cents - a.cents);
 }
 
-// status: waiting | approved | sent_back | changed
-export function withStatus(groups, approvers, decisions) {
+const printOf = (lines, prints) => createHash('sha256').update(lines.map((l) => `${l.lineId}:${prints[l.lineId]}`).sort().join('\n')).digest('hex').slice(0, 32);
+
+// Bill date within from/to (inclusive, either may be blank).
+export const inBillDates = (l, f) => (!f?.from || (l.billDate || '') >= f.from) && (!f?.to || (l.billDate || '') <= f.to);
+
+// One line's status from the latest decision that covered it. An approval
+// holds only while the line's amount and split are what was approved.
+function lineStatusOf(l, d, g) {
+  if (!d) return 'waiting';
+  // Approvals from before per-line prints match on the whole deal instead.
+  const covered = d.line_prints?.[l.lineId] === g.linePrints[l.lineId] || d.fingerprint === g.fingerprint;
+  if (covered) return d.decision;
+  return d.decision === 'approved' ? 'changed' : 'waiting';
+}
+
+// The same deal, cut down to some of its lines (all of them, or one bill
+// date's): their total and status, and the open lines a decision would cover.
+function withLines(g, lines) {
+  const states = lines.map((l) => g.lineStatus.get(l.lineId));
+  const status = states.length && states.every((s) => s === 'approved') ? 'approved'
+    : states.includes('sent_back') ? 'sent_back'
+      : states.includes('changed') ? 'changed'
+        : states.includes('approved') ? 'partial' : 'waiting';
+  const openLines = lines.filter((l) => g.lineStatus.get(l.lineId) !== 'approved');
+  const sum = (xs) => xs.reduce((t, l) => t + l.amountCents, 0);
+  const seen = lines.map((l) => g.lineDecisions.get(l.lineId)).filter(Boolean);
+  const lastDecision = seen.reduce((a, d) => (!a || d.created_at > a.created_at ? d : a), null);
+  return { ...g, lines, cents: sum(lines), status, openLines, openCents: sum(openLines), openPrint: printOf(openLines, g.linePrints), lastDecision };
+}
+
+// status: waiting | approved | partial | sent_back | changed
+// decisions: each deal's latest decision. lineDecisions: deal -> line ID
+// (as text) -> the latest decision covering that line.
+export function withStatus(groups, approvers, decisions, lineDecisions = null) {
   return groups.map((g) => {
-    const approver = approvers.get(g.deal.dealsTagId) || null;
-    const d = decisions.get(g.deal.dealsTagId);
-    let status = 'waiting';
-    // A deal stays approved as long as every line still open was approved
-    // exactly as it is now. Lines dropping off (fully invoiced) don't undo it;
-    // a new line, a new amount or a new split does.
-    const coversNow = (prints) => prints && g.lines.every((l) => prints[l.lineId] === g.linePrints[l.lineId]);
-    if (d && (d.fingerprint === g.fingerprint || (d.decision === 'approved' && coversNow(d.line_prints)))) status = d.decision;
-    else if (d && d.decision === 'approved') status = 'changed';
-    return { ...g, approver, decision: d || null, status };
+    const id = g.deal.dealsTagId;
+    const d = decisions.get(id) || null;
+    const byLine = new Map(g.lines.map((l) => [l.lineId, (lineDecisions ? lineDecisions.get(id)?.get(String(l.lineId)) : d) || null]));
+    const lineStatus = new Map(g.lines.map((l) => [l.lineId, lineStatusOf(l, byLine.get(l.lineId), g)]));
+    return withLines({ ...g, approver: approvers.get(id) || null, decision: d, lineDecisions: byLine, lineStatus }, g.lines);
   });
 }
+
+// Deals with lines in these bill dates, cut down to those lines.
+export function groupsInDates(groups, f) {
+  if (!f?.from && !f?.to) return groups;
+  return groups.map((g) => withLines(g, g.lines.filter((l) => inBillDates(l, f)))).filter((g) => g.lines.length);
+}
+
+export const approvedLineIds = (groups) => new Set((groups || []).flatMap((g) => g.lines.filter((l) => g.lineStatus.get(l.lineId) === 'approved').map((l) => l.lineId)));
 
 // The deal's approver decides; with no approver set, an admin can.
 export function canDecide(user, group) {
@@ -56,15 +90,14 @@ export function canDecide(user, group) {
 
 export const runReady = (groups) => groups.length > 0 && groups.every((g) => g.status === 'approved');
 
-// A customer can be invoiced when every line feeding its invoice belongs to
-// an approved deal.
+// A customer is fully ready when every line feeding its invoice is approved.
 export function customerReady(customer, plan, groups) {
   const byLine = new Map();
   for (const g of groups) for (const l of g.lines) byLine.set(l.lineId, g);
   const waiting = new Set();
   for (const s of customer.sources) {
     const g = byLine.get(s.lineId);
-    if (!g || g.status !== 'approved') waiting.add(g ? g.deal.dealsTag : `line ${s.lineId}`);
+    if (!g || g.lineStatus.get(s.lineId) !== 'approved') waiting.add(g ? g.deal.dealsTag : `line ${s.lineId}`);
   }
   return { ready: waiting.size === 0, waitingOn: [...waiting].sort() };
 }

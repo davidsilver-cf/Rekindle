@@ -135,7 +135,7 @@ test('a customer fed by several deals can be invoiced for the approved ones; the
   assert.match(preview, /<td style="padding-left:0">Total due<\/td><td class="num" style="padding-right:0">\$[\d,.]+<\/td><\/tr><tr><td style="padding-left:0;font-weight:400" class="muted">Amount pending approval<\/td>/);
   assert.match(inv, /Not on this invoice: \$[\d,.]+ waiting for approval · <a href="\/approvals#deal-1027965">Fund II<\/a>/);
   const confirm = await (await post('/invoices/confirm', { customer: 'Fund II Employees Only' })).text();
-  assert.match(confirm, /Only lines from approved deals are invoiced/);
+  assert.match(confirm, /Only approved lines are invoiced/);
   assert.match(confirm, /Left off \(waiting for approval\)/);
 });
 

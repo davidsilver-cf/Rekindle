@@ -5,6 +5,8 @@
 //             and any made by hand), with what's been paid against them.
 // Pure functions: the server fetches, these shape.
 
+import { approvedLineIds } from './approvals.js';
+
 export const AGING = [
   { key: 'a30', label: '0–30 days', min: 0, max: 30 },
   { key: 'a60', label: '31–60 days', min: 31, max: 60 },
@@ -30,7 +32,7 @@ export const STAGES = ['Needs setup', 'Waiting for approval', 'Approved · ready
 
 // One row per open line, with the part not yet invoiced.
 export function unbilledRows(plan, groups, today) {
-  const approved = new Set((groups || []).filter((g) => g.status === 'approved').flatMap((g) => g.lines.map((l) => l.lineId)));
+  const approved = approvedLineIds(groups);
   const rows = [];
   for (const l of plan.lines) {
     const age = ageDays(l.billDate, today);

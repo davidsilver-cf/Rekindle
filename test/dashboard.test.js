@@ -21,7 +21,7 @@ test('unbilled: only the uninvoiced part of a split; stages', () => {
     line({ lineId: 4, exception: 'No Deals tag on line', dealsTag: undefined, billTo: [] }),
     line({ lineId: 5, billTo: [{ customer: cust('Main'), cents: 10000, invoiced: true }] }),
   ] };
-  const rows = unbilledRows(plan, [{ status: 'approved', lines: [{ lineId: 1 }] }], '2026-11-16');
+  const rows = unbilledRows(plan, [{ status: 'approved', lines: [{ lineId: 1 }], lineStatus: new Map([[1, 'approved']]) }], '2026-11-16');
   assert.deepEqual(rows.map((r) => [r.lineId, r.cents, r.stage]), [
     [1, 10000, 'Approved · ready to invoice'], [2, 4000, 'Waiting for approval'], [3, 10000, 'Awaiting reclass'], [4, 10000, 'Needs setup'],
   ]);
