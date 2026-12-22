@@ -2,7 +2,7 @@
 
 # Rekindle Implementation Guide
 
-December 14, 2026 · David Silver · See also the [Roadmap](ROADMAP.md)
+December 21, 2026 · David Silver · See also the [Roadmap](ROADMAP.md)
 
 ## Overview
 
@@ -28,8 +28,8 @@ A deal sent back goes to AP to fix the bill, then returns for approval; Expense 
 
 1. **Stamp.** A bill line on 13190 with status Pending is read from its **Deals** tag. Rekindle fills a blank **Billing Type** and adds the **Billback Customer** tag from the deal's setup. Anything AP set by hand is left as entered. Stamping runs on every bill save (webhook) or from the Billback Queue.
 2. **Allocate.** Deal and Fund lines go 100% to one billback customer. Allocation lines split across the deal's owners by their percentages on the bill date. Amounts are worked in cents and any leftover cent goes to the largest share, so a split always adds back to the line. Expense lines are not billed back.
-3. **Approve.** Each deal has one approver, who approves or sends back that deal's lines. If a line or amount changes after approval, the deal shows Changed since approval and needs approving again. Only approved deals' lines are invoiced; the rest wait.
-4. **Invoice.** An admin creates each billback customer's invoice from the lines of its **approved** deals. Lines from deals not yet approved are shown as pending and stay for a later invoice. Rekindle creates the invoice in Campfire, attaches the PDF, copies department and tags onto each invoice line, and marks the source lines Billed.
+3. **Approve.** Each deal has one approver, who approves or sends back that deal's open lines: all of them, or only those in a range of bill dates. Approval is kept line by line. If a line's amount or split changes after approval, that line shows Changed since approval and needs approving again; a new line waits on its own without undoing the rest. Only approved lines are invoiced; the rest wait.
+4. **Invoice.** An admin creates each billback customer's invoice from its **approved** lines. Lines not yet approved are shown as pending and stay for a later invoice. Rekindle creates the invoice in Campfire, attaches the PDF, copies department and tags onto each invoice line, and marks the source lines Billed.
 
 | Billing type | Who is invoiced | Typical use |
 | --- | --- | --- |
@@ -246,7 +246,8 @@ Run one real bill end to end with writing switched on before handing over; it ca
 
 - [ ] Billback Queue shows the lines, with no exceptions
 - [ ] Set `REKINDLE_WRITE=true` in Render; **Stamp** fills Billing Type and Billback Customer on the bill; a line set by hand is untouched
-- [ ] Approvals: each deal's approver approves; Invoices shows the customers as **Approved · ready** (a customer with some deals not yet approved shows **Approved lines ready** and the amount waiting, linked to those deals)
+- [ ] Approvals: each deal's approver approves; Invoices shows the customers as **Approved · ready** (a customer with some lines not yet approved shows **Approved lines ready** and the amount waiting, linked to their deals)
+- [ ] Approvals by date: with lines on two bill dates, set **Bill date from** and **to** to one of them and approve; clear the dates and the deal shows **Partly approved**, with only the other date left to approve
 - [ ] Dashboard: invoiced and collected match Campfire's invoices for one deal; no red "Couldn't read invoices" banner
 - [ ] Download a draft PDF; the **Payment Information** box shows the entity's Invoice Message
 - [ ] Create one invoice; it appears in Campfire with the PDF attached and one line per source line
@@ -268,16 +269,16 @@ Run one real bill end to end with writing switched on before handing over; it ca
 
 ## Day-to-day user guide
 
-The finance team's routine is: clear exceptions on the Billback Queue, get deals approved, then create invoices. Invoices carry only approved deals' lines; anything pending approval waits for a later invoice. Rekindle is under **Rekindle** in Campfire's left menu, or at its own address.
+The finance team's routine is: clear exceptions on the Billback Queue, get deals approved, then create invoices. Invoices carry only approved lines; anything pending approval waits for a later invoice. Rekindle is under **Rekindle** in Campfire's left menu, or at its own address.
 
 | Screen | What it shows | What you do there |
 | --- | --- | --- |
 | Dashboard | The firm at a glance: **Unbilled** (with line count and oldest age), **Unbilled over 90 days**, **Invoiced**, **Collected** and **Outstanding** (with the past-due part); unbilled by age (0–30, 31–60, 61–90, over 90 days since the bill date); where unbilled stands (needs setup, waiting for approval, approved, awaiting reclass); invoiced vs collected by deal; tables **By deal** and **By billback customer**. Click a deal to open its page on **Deals** | Spot old unbilled amounts and past-due invoices; filter any table and **Export CSV**; click a deal for its own dashboard |
-| Billback Queue | Every Pending line on 13190: deal, billing type, who it bills, status; a **Docs** link on each bill (**No backup** when nothing is attached) | Click a line to see its bill's documents beside its lines; fix exceptions; select lines and **Stamp** any the webhook missed; **Review for approval** |
+| Billback Queue | Every Pending line on 13190: deal, billing type, who it bills, status; a **Docs** link on each bill (**No backup** when nothing is attached) | Click a line to see its bill's documents beside its lines; fix exceptions; select lines and **Stamp** any the webhook missed; filter by **Bill date from** and **to**; **Review for approval** |
 | Deals | Every Deals tag with its open amount, and a red count of deals needing setup. Each set-up deal opens on its dashboard: where its money stands, open lines, who pays and splits over time, unbilled by age and by category, invoices and recent activity; its setup is under **Setup & split** | Check a deal's progress and past-due invoices; click a line for its bill's documents; **Export CSV** of its open lines or invoices; set up new deals; pick each Allocation deal's own split ($ or %) or saved allocation; set approvers; **Rename or delete** a deal; **Import** deal setup and splits from a CSV file (admins) |
 | Allocations | Saved allocations: owners with $ and %, splits over time, the deals using each | Create one, change its split from a date, edit, or delete one that no deal uses and that has never split an invoiced or reclassed line (admins) |
-| Approvals | The run grouped by deal, with each deal's total and status | Approvers **Approve** or **Send back** with a note; click a line count to see the lines |
-| Invoices | What each billback customer owes, and its approval status: **Approved · ready**, **Approved lines ready** (some deals still pending; the amount waiting is shown and each deal links to Approvals) or **Waiting for approval** (nothing approved yet, can't be invoiced). Click a customer for the **preview**: every line, with lines from unapproved deals marked **Pending approval**; **Total due** counts only approved lines, and **Amount pending approval** shows the rest | Filter by **Billing group** to invoice one group's deals at a time; download a draft PDF; tick customers, set the **Invoice date** (today by default; can be backdated) and **Create selected**; Invoice history, Retry, Re-apply tags |
+| Approvals | The run grouped by deal, with each deal's total and status, for all open lines or only the bill dates you pick | Set **Bill date from** and **to**; **Approve** or **Send back** each deal with a note, or **Approve all** the deals waiting for you; click a line count to see those lines and decide there |
+| Invoices | What each billback customer owes, and its approval status: **Approved · ready**, **Approved lines ready** (some lines still pending; the amount waiting is shown and each deal links to Approvals) or **Waiting for approval** (nothing approved yet, can't be invoiced). Click a customer for the **preview**: every line, with unapproved lines marked **Pending approval**; **Total due** counts only approved lines, and **Amount pending approval** shows the rest | Filter by **Billing group** to invoice one group's deals at a time; download a draft PDF; tick customers, set the **Invoice date** (today by default; can be backdated) and **Create selected**; Invoice history, Retry, Re-apply tags |
 | Time | Hours imported, posted and billed, with each entry's cost rate and journal entry (admins only) | **Import time** from a CSV; tick entries and **Post selected**; delete entries imported by mistake; resolve a post Rekindle couldn't confirm |
 | Reclass | Expense lines, and expensed customers' shares (for example "5% for Management Co of $12,000"), waiting to move off 13190, and Reclass history | Tick lines, pick the JE date, **Reclass selected**, confirm; Retry or resolve a run that didn't finish |
 | Settings | The Campfire connection, admins, reclass accounts, people linked from Campfire | Connect or disconnect; add or remove admins; unlink people (admins) |
@@ -287,6 +288,17 @@ The finance team's routine is: clear exceptions on the Billback Queue, get deals
 Click any line on the Billback Queue (anywhere except its checkbox and links) to open a pop-up: the bill's lines on the left, with the one you clicked highlighted, and the files attached to the bill in Campfire on the right (the vendor invoice, or a card receipt synced from Ramp or Brex). PDFs and images show in place; a bill with several files has a tab for each, and **Download** and **Open in a new tab** are always there. **‹ ›** (or the ← → keys) move to the previous or next bill on the queue as filtered, and Esc closes it.
 
 A bill with nothing attached shows **No backup**, on its Docs link and in the pop-up. That's a warning only: the lines can still be approved and invoiced. Attach the receipt to the bill in Campfire and it shows the next time the pop-up opens. Rekindle reads the files from Campfire each time and doesn't keep copies (it holds recently viewed files in memory for speed); it only shows files attached to bills with a 13190 line, and only PDFs and images are displayed in place. Anything else, such as a Word or HTML file, can only be downloaded.
+
+**Approving by bill date**
+
+On **Approvals**, set **Bill date from** and **Bill date to** and press **Apply** (use the same day in both for a single date). The deals, line counts and totals then cover only lines with those bill dates, and so does anything you approve or send back.
+
+- **Approve all** approves every deal shown that's waiting for you, with the total on the button. It appears when two or more are waiting. A deal whose lines changed while you were looking is skipped, and a message says how many.
+- **Click a deal's line count** to see its lines on the Billback Queue, still filtered to those dates, and approve or send back from the box at the top. Afterwards you return to Approvals with the dates still set. Changing the filters on that page closes the box; click the line count again to reopen it.
+- **Partly approved** means some of the deal's lines are approved and some aren't. The approved ones can be invoiced now.
+- With no dates set, **Approve** covers all of the deal's lines that aren't approved yet.
+
+To invoice only those dates, set the same bill dates on **Invoices**.
 
 **A deal's dashboard**
 
@@ -311,8 +323,8 @@ Inside Campfire's own records:
 
 1. Billback Queue: check Exceptions is 0. A deal tag that **needs setup** links straight to its setup. Click any bill marked **No backup** to check whether its receipt should be attached in Campfire before it's invoiced.
 2. Time: import the period's hours and **Post** them, so they're approved and invoiced with the deals' expenses.
-3. Click **Review for approval**; each approver approves their deals.
-4. Invoices: create invoices for the customers you're ready to bill (each invoice carries only approved deals' lines; the confirmation page lists what's left off) and check the totals against the queue. To invoice one Billing group at a time (for example Fund deals separately from Deal deals), pick it in the **Billing group** filter first: amounts and invoices then include only that group's deals, and the rest wait for their own invoices. Set the **Invoice date** first if they should be dated earlier (for example month-end); the due date follows the terms from that date, and the confirmation page flags a backdated date so you can check the period isn't locked.
+3. Click **Review for approval**; each approver approves their deals, by bill date if you prefer.
+4. Invoices: create invoices for the customers you're ready to bill (each invoice carries only approved lines; the confirmation page lists what's left off) and check the totals against the queue. To invoice one Billing group at a time (for example Fund deals separately from Deal deals), pick it in the **Billing group** filter first: amounts and invoices then include only that group's deals, and the rest wait for their own invoices. Set the **Invoice date** first if they should be dated earlier (for example month-end); the due date follows the terms from that date, and the confirmation page flags a backdated date so you can check the period isn't locked.
 5. Reclass: post the month's Expense lines and expensed shares (date it month-end if you close that way).
 6. Check Invoice history and Reclass history are all **Complete**.
 7. Dashboard: review **Unbilled over 90 days** and past-due invoices, and export the By deal table if the controller wants it for the close file.
