@@ -15,7 +15,7 @@ import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { timingSafeEqual } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
-import { listBills, getBill, updateBill, createInvoice, uploadFile, getInvoice, updateInvoice, createJournalEntry, listExpenseAccounts, listTags, createTag, createCustomer, findCustomerByName, entityInvoiceMessage, listInvoices, entityLogo, fetchLogo, renameTag, retireTag, tagUsage } from './campfire.js';
+import { listBills, getBill, updateBill, createInvoice, uploadFile, getInvoice, updateInvoice, createJournalEntry, listExpenseAccounts, listTags, createTag, createCustomer, customerTerms, findCustomerByName, entityInvoiceMessage, listInvoices, entityLogo, fetchLogo, renameTag, retireTag, tagUsage } from './campfire.js';
 import { dashboardData } from './dashboard.js';
 import { dashboardPage, dashboardCsv } from './dashboard-ui.js';
 import { validateNewDeal, createDeal, ensureCompany, ensureDealTag } from './newdeal.js';
@@ -41,9 +41,9 @@ import { oauthConfigured, startAuth, finishAuth, verifyContext, revoke, discover
 import { connectionLoaded, connection, saveConnection, clearConnection, loadConnection, fallbacks } from './campfire.js';
 import { getStore, StoreError, ShareTakenError } from './store.js';
 
-const campfireApi = { createInvoice, uploadFile, getBill, updateBill, getInvoice, updateInvoice, createJournalEntry, entityInvoiceMessage, entityLogo, fetchLogo };
+const campfireApi = { createInvoice, uploadFile, getBill, updateBill, getInvoice, updateInvoice, createJournalEntry, entityInvoiceMessage, entityLogo, fetchLogo, customerTerms };
 import { dealGroups, withStatus, groupForPicks, wholeDeal, undecidedLines, canDecide, customerReady, groupsInDates, inBillDates, approvedLineIds } from './approvals.js';
-import { startInvoice, advanceRun, prepareInvoice, retagRun, paymentInfoFor, logoFor, rebuildPdf, todayET, productId } from './invoicing.js';
+import { startInvoice, advanceRun, prepareInvoice, retagRun, paymentInfoFor, termsFor, termsBranding, logoFor, rebuildPdf, todayET, productId } from './invoicing.js';
 import { buildInvoicePdf, invoiceFilename } from './invoice-pdf.js';
 
 const STATIC = {
@@ -318,6 +318,7 @@ function pickedFlash(s, done, skipped) {
     skipped ? `${lines(skipped)} not ${back ? 'sent back' : 'approved'}: already approved, or changed while you were looking.` : '',
   ].filter(Boolean).join(' ') };
 }
+const noTermsNote = (url) => (url.searchParams.has('noterms') ? ' Campfire didn\'t keep Net 30 on a new customer; set its payment terms in Campfire under Settings → Payees.' : '');
 const SCREENS = {
   '/reclass': (ctx, url) => {
     const s = url.searchParams;
@@ -358,11 +359,11 @@ const SCREENS = {
     return queuePage(ctx, flash, readFilters(s));
   },
   '/deals': (ctx, url) => dealsPage({ ...ctx, setupOpen: url.searchParams.has('setup') }, url.searchParams.get('deal'), url.searchParams.has('created')
-    ? { ok: true, text: url.searchParams.has('owners') ? 'Deal created in Campfire. Add its owners and shares below, then Save setup.' : 'Deal created in Campfire and set up. AP can code bills to it now.' }
+    ? { ok: true, text: (url.searchParams.has('owners') ? 'Deal created in Campfire. Add its owners and shares below, then Save setup.' : 'Deal created in Campfire and set up. AP can code bills to it now.') + noTermsNote(url) }
     : url.searchParams.has('saved') ? { ok: true, text: 'Deal setup saved. The queue and approvals use it right away.' }
       : url.searchParams.has('renamed') ? { ok: true, text: 'Deal renamed, here and on its Deals tag in Campfire.' }
         : url.searchParams.has('deleted') ? { ok: true, text: `Deal "${url.searchParams.get('deleted')}" deleted: its Deals tag is retired in Campfire and its setup removed here.` }
-          : url.searchParams.has('imported') ? { ok: true, text: `Imported setup for ${Number(url.searchParams.get('imported')) || 0} deal${url.searchParams.get('imported') === '1' ? '' : 's'}${Number(url.searchParams.get('new')) ? `, ${Number(url.searchParams.get('new'))} of them new in Campfire` : ''}. The queue and approvals use it right away.` } : null),
+          : url.searchParams.has('imported') ? { ok: true, text: `Imported setup for ${Number(url.searchParams.get('imported')) || 0} deal${url.searchParams.get('imported') === '1' ? '' : 's'}${Number(url.searchParams.get('new')) ? `, ${Number(url.searchParams.get('new'))} of them new in Campfire` : ''}. The queue and approvals use it right away.${noTermsNote(url)}` } : null),
   '/allocations': (ctx, url) => {
     const s = url.searchParams;
     const text = s.has('created') ? 'Allocation created. Pick it in each Allocation deal\'s Setup.' : s.has('saved') ? 'Allocation saved. Every deal using it follows from now on.' : s.has('deleted') ? 'Allocation deleted.' : null;
@@ -1019,7 +1020,8 @@ async function handle(req, res) {
     if (!customer?.sources.length) return send(res, 404, 'No invoice for that customer in the current run.');
     const paymentInfo = await paymentInfoFor(customer, plan, { config, api: campfireApi, log: console.log });
     const logo = await logoFor(customer, plan, { config, api: campfireApi, log: console.log });
-    const pdf = buildInvoicePdf({ customer, plan, branding: { ...(config.invoice || {}), ...(paymentInfo ? { paymentInfo } : {}), ...(logo ? { logo } : {}) }, invoice: { draft: true } });
+    const terms = await termsFor(customer, { api: campfireApi, log: console.log });
+    const pdf = buildInvoicePdf({ customer, plan, branding: { ...(config.invoice || {}), ...termsBranding(terms), ...(paymentInfo ? { paymentInfo } : {}), ...(logo ? { logo } : {}) }, invoice: { draft: true } });
     res.writeHead(200, {
       'Content-Type': 'application/pdf',
       'Content-Disposition': `inline; filename="${invoiceFilename(customer.customer.name)}"`,
@@ -1058,7 +1060,11 @@ async function handle(req, res) {
       if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(date))) return redirect(res, `/invoices?baddate=1${back}`);
 
       if (url.pathname === '/invoices/confirm' || form.get('confirm') !== 'yes') {
-        const preview = chosen.map((customer) => ({ customer, ...prepareInvoice({ customer, plan: ctx.plan, config: ctx.config, date, ref: 'preview' }) }));
+        const preview = [];
+        for (const customer of chosen) {
+          const terms = await termsFor(customer, { api: campfireApi, log: console.log });
+          preview.push({ customer, terms, ...prepareInvoice({ customer, plan: ctx.plan, config: ctx.config, date, ref: 'preview', terms }) });
+        }
         return html(res, confirmInvoicesPage(ctx, preview, date));
       }
 
@@ -1470,7 +1476,7 @@ async function handle(req, res) {
       const store = await getStore();
       const out = await createDeal(plan, { config: ctx.config, store, api: { createTag, createCustomer, findCustomerByName, listTags }, user, log: console.log });
       const next = plan.billingType === 'Allocation' ? '&owners=1' : '';
-      return redirect(res, `/deals?deal=${encodeURIComponent(plan.name)}&created=1${next}`);
+      return redirect(res, `/deals?deal=${encodeURIComponent(plan.name)}&created=1${out.noTerms.length ? '&noterms=1' : ''}${next}`);
     } catch (err) {
       console.log(JSON.stringify({ event: 'deal_create_failed', deal: plan.name, error: err.message }));
       return html(res, newDealPage(ctx, { canCreate, form, errors: [`Campfire refused part of this: ${err.message}. Anything already created is kept and will be reused when you try again.`] }), 502);
@@ -1514,13 +1520,14 @@ async function handle(req, res) {
     const store = await getStore();
     const api = { createTag, createCustomer, findCustomerByName, listTags };
     const done = [];
+    const noTerms = [];
     const say = (event, extra = {}) => console.log(JSON.stringify({ event, via: 'import', ...extra }));
     const companies = new Map();
     const dealIds = new Map();
     try {
       if (result.newCompanies.length) {
         const tags = await listTags(ctx.config.tagGroups.billbackCustomer);
-        for (const c of result.newCompanies) companies.set(c.tempId, await ensureCompany({ name: c.name, email: c.email }, { config: ctx.config, store, api, user, tags, done, say }));
+        for (const c of result.newCompanies) companies.set(c.tempId, await ensureCompany({ name: c.name, email: c.email }, { config: ctx.config, store, api, user, tags, done, noTerms, say }));
       }
       if (result.newDeals.length) {
         const tags = await listTags(ctx.config.tagGroups.deals);
@@ -1542,7 +1549,7 @@ async function handle(req, res) {
     }
     console.log(JSON.stringify({ event: 'deals_imported', by: user.email, deals: items.length, created: done.length }));
     const newCount = items.filter((i) => i.isNew).length;
-    return redirect(res, `/deals?imported=${items.length}${newCount ? `&new=${newCount}` : ''}`);
+    return redirect(res, `/deals?imported=${items.length}${newCount ? `&new=${newCount}` : ''}${noTerms.length ? '&noterms=1' : ''}`);
   }
 
   // ---- Rename or delete a deal (its Deals tag in Campfire, and its setup here)

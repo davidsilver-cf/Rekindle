@@ -264,7 +264,7 @@ export function getInvoice(id) {
 // Update an invoice's lines (used to set their tags and department).
 // PATCH first; if Campfire doesn't allow it, PUT with the invoice's own
 // header values unchanged, because PUT replaces the whole invoice.
-const INVOICE_HEADER = ['entity', 'client', 'invoice_date', 'due_date', 'ref_number', 'invoice_number', 'message_on_invoice', 'currency', 'terms'];
+const INVOICE_HEADER = ['entity', 'client', 'invoice_date', 'due_date', 'ref_number', 'invoice_number', 'message_on_invoice', 'currency', 'terms', 'payment_term'];
 export async function updateInvoice(invoice, lines) {
   const path = `/coa/api/v1/invoice/${invoice.id}`;
   try {
@@ -359,9 +359,75 @@ export async function tagUsage(tagId, { max = 5 } = {}) {
   };
 }
 
-// Customers live under /coa/api/vendor with vendor_type "customer".
-export function createCustomer({ name, email }) {
-  return request('/coa/api/vendor', {}, { method: 'POST', body: { vendor_type: 'customer', name, company_name: name, ...(email ? { email } : {}) } });
+// ---- Payment terms.
+// A record carries a payment term two ways: payment_term, the ID of one of the
+// workspace's terms (Settings → Payment Terms; what Campfire's screens use), and
+// terms, a fixed code such as "net_30".
+const daysFromName = (name) => {
+  if (/due (on|upon) receipt/i.test(String(name || ''))) return 0;
+  const m = String(name || '').match(/\bnet[\s_-]*(\d+)/i);
+  return m ? Number(m[1]) : null;
+};
+
+// The workspace's payment terms: [{ id, name, days }]. Campfire's API guide
+// doesn't list an address for them, so the likely ones are tried; if none
+// answers, the terms are picked up from recent invoices and bills, which name
+// theirs. Cached 10 minutes.
+let termsCache = null;
+export async function listPaymentTerms() {
+  if (termsCache && termsCache.at > Date.now() - 600_000) return termsCache.rows;
+  const rowsOf = (page) => (Array.isArray(page) ? page : page?.results || []);
+  let rows = [];
+  for (const path of ['/coa/api/payment-term', '/coa/api/payment_term', '/coa/api/v1/payment-term', '/coa/api/v1/payment_term']) {
+    const found = await request(path, { limit: 200 }).then(rowsOf).catch(() => []);
+    rows = found.filter((t) => t.id && Number.isInteger(t.payment_due_days) && t.active !== false && t.applies_to_invoices !== false)
+      .map((t) => ({ id: t.id, name: t.name || `Net ${t.payment_due_days}`, days: t.payment_due_days, discount: Boolean(Number(t.discount_percentage)) }));
+    if (rows.length) break;
+  }
+  if (!rows.length) {
+    const seen = new Map();
+    for (const path of ['/coa/api/v1/invoice', '/coa/api/v1/bill']) {
+      for (const r of await request(path, { limit: 200 }).then(rowsOf).catch(() => [])) {
+        const days = daysFromName(r.payment_term_name);
+        if (r.payment_term && days !== null) seen.set(r.payment_term, { id: r.payment_term, name: r.payment_term_name, days, discount: !/^(net \d+|due (on|upon) receipt)$/i.test(r.payment_term_name.trim()) });
+      }
+    }
+    rows = [...seen.values()];
+  }
+  if (rows.length) termsCache = { at: Date.now(), rows };
+  return rows;
+}
+
+// A customer's own payment terms, read fresh: { name, days, payment_term, terms },
+// or null when it has none (or ones whose number of days can't be told).
+export async function customerTerms(id) {
+  const v = await request(`/coa/api/vendor/${Number(id)}`);
+  if (v.payment_term) {
+    const listed = (await listPaymentTerms()).find((t) => Number(t.id) === Number(v.payment_term));
+    const name = listed?.name || v.payment_term_name_display || v.payment_term_name || null;
+    const days = listed?.days ?? daysFromName(name);
+    if (days !== null) return { name, days, payment_term: v.payment_term };
+  }
+  const days = daysFromName(String(v.terms || '').replace(/_/g, ' '));
+  return days === null ? null : { name: days ? `Net ${days}` : 'Due on Receipt', days, terms: v.terms };
+}
+
+// Customers live under /coa/api/vendor with vendor_type "customer". New ones
+// start on Net 30. If Campfire won't take the terms, the customer is still
+// created, without them; termsSet says which.
+export const NEW_CUSTOMER_TERM_DAYS = 30;
+export async function createCustomer({ name, email }) {
+  const post = (extra) => request('/coa/api/vendor', {}, { method: 'POST', body: { vendor_type: 'customer', name, company_name: name, ...(email ? { email } : {}), ...extra } });
+  const term = (await listPaymentTerms()).find((t) => t.days === NEW_CUSTOMER_TERM_DAYS && !t.discount);
+  let made;
+  try {
+    made = await post({ terms: `net_${NEW_CUSTOMER_TERM_DAYS}`, ...(term ? { payment_term: term.id } : {}) });
+  } catch (err) {
+    if (err.status !== 400) throw err;
+    made = await post({});
+    console.log(JSON.stringify({ event: 'customer_terms_refused', customer: made.id, error: err.message }));
+  }
+  return { ...made, termsSet: Boolean(made.payment_term || made.terms) };
 }
 export async function findCustomerByName(name) {
   const page = await request('/coa/api/vendor', { q: name, vendor_type: 'customer', limit: 50 });

@@ -46,6 +46,7 @@ const fake = http.createServer((req, res) => {
       return json(200, b);
     }
     if (url.pathname === '/coa/api/tag') { const r = tags[url.searchParams.get('group')] || []; return json(200, { count: r.length, results: r }); }
+    if (url.pathname === '/coa/api/vendor/22874359') return json(200, { id: 22874359, payment_term: 113409, payment_term_name_display: 'Net 30' });
     if (url.pathname === '/coa/api/v1/invoice' && req.method === 'POST') {
       if (failNext === 'create400') { failNext = null; return json(400, { error: 'client: invalid' }); }
       if (failNext === 'create500') { failNext = null; return json(502, { error: 'bad gateway' }); }
@@ -195,6 +196,14 @@ test('confirm page shows what will be created, then invoices are created end to 
 
   // Fund II stays approved even though it's partly invoiced.
   assert.doesNotMatch(await (await get('/approvals')).text(), /Changed since approval/);
+});
+
+test("an invoice is sent with its customer's own payment terms", () => {
+  const inv = sent.invoices.find((i) => i.client === 22874359);
+  assert.equal(inv.payment_term, 113409);
+  assert.equal((Date.parse(inv.due_date) - Date.parse(inv.invoice_date)) / 86_400_000, 30);
+  const other = sent.invoices.find((i) => i.client !== 22874359);
+  if (other) assert.equal(other.due_date, other.invoice_date);
 });
 
 test('the last owners of a split mark the line Billed', async () => {
