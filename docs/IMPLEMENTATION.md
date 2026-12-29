@@ -2,7 +2,7 @@
 
 # Rekindle Implementation Guide
 
-December 21, 2026 · David Silver · See also the [Roadmap](ROADMAP.md)
+December 29, 2026 · David Silver · See also the [Roadmap](ROADMAP.md)
 
 ## Overview
 
@@ -20,7 +20,7 @@ This guide is for the **Campfire implementer** setting Rekindle up for a new pri
 
 ## How it works
 
-Every reimbursable expense moves through four stages, and its **Billback Status** tag in Campfire shows where it is: Pending, then Allocated Pending Invoice for a split line part-way invoiced, then Billed.
+Every reimbursable expense moves through four stages, and its **Billback Status** tag in Campfire shows where it is: Pending, then Allocated Pending Invoice for a split line part-way invoiced, then Billed. Paying the vendor doesn't change that: a line on a paid bill stays in Rekindle until it's billed back or expensed. Voided bills are left out.
 
 ![Every line is stamped, allocated and approved, then invoiced](images/billback-flow.png)
 
@@ -114,7 +114,7 @@ The steps below set these up in order.
    - **Every person whose time is billed needs an Employee payee** (Settings → Payees, type Employee, EMP-…) with their **email** and their **Hourly Cost Rate** (loaded hourly cost). Rekindle matches time to the person by email, or by exactly the same name, and puts this payee on the time journal entry lines. No Vendor payee is needed for time. (If a firm keeps someone only as a Vendor payee, Rekindle reads that instead; if a person has both, the Employee payee is used.)
    - A **Professional Time** tag in the Recharge Category tag group (note its ID). It labels time on the invoice and the PDF, and in Reclass it maps to the account time on an Expense deal moves to (usually the salaries account the recovery account sits under).
    - A **time recovery account**: a contra-expense account under salaries, for example 6090 Salary Recoveries. Posting time credits it. Note its ID, and the ID of 13190.
-8. **AP process.** Make sure AP codes reimbursable lines to 13190 with a Deals tag, a Recharge Category, and Billback Status = Pending.
+8. **AP process.** Make sure AP codes reimbursable lines to 13190 with a Deals tag, a Recharge Category, and Billback Status = Pending. If the firm has already tagged older bills Pending, change the lines it billed back before Rekindle to **Historical**: Rekindle reads every Pending line, including those on bills already paid.
 
 The IDs go into Rekindle on **Settings → Workspace setup** after Step 3, not into the repo. Invoice branding (from name, address, terms, accent color) is still in `config/rekindle.json` for now.
 
@@ -204,7 +204,7 @@ Inside Campfire, Rekindle uses Campfire's colors, follows light or dark (with a 
 
 ### 3f. Workspace setup
 
-In Rekindle, **Settings → Workspace setup → Find in Campfire**. Rekindle finds every tag group, Billback Status tag, the Professional Time tag, 13190's ID, the time recovery account (an account named "…Recover…") and the entity (from open bills) by name, and saves them. Anything it can't find is listed; create it in Campfire and press Find again, or type the ID in and **Save**. Values saved here win over Render variables and the starter file, and the card shows where each one comes from. Enter the **invoice product number** here too. When the card says **Everything Rekindle needs is set**, move on.
+In Rekindle, **Settings → Workspace setup → Find in Campfire**. Rekindle finds every tag group, Billback Status tag, the Professional Time tag, 13190's ID, the time recovery account (an account named "…Recover…") and the entity (from its bills) by name, and saves them. Anything it can't find is listed; create it in Campfire and press Find again, or type the ID in and **Save**. Values saved here win over Render variables and the starter file, and the card shows where each one comes from. Enter the **invoice product number** here too. When the card says **Everything Rekindle needs is set**, move on.
 
 Rekindle can't check the custom fields themselves (Billing Type on bill lines, Expensed on customers, Hourly Cost Rate on payees) or the product's credit account; the card reminds you.
 
@@ -274,7 +274,7 @@ The finance team's routine is: clear exceptions on the Billback Queue, get deals
 | Screen | What it shows | What you do there |
 | --- | --- | --- |
 | Dashboard | The firm at a glance: **Unbilled** (with line count and oldest age), **Unbilled over 90 days**, **Invoiced**, **Collected** and **Outstanding** (with the past-due part); unbilled by age (0–30, 31–60, 61–90, over 90 days since the bill date); where unbilled stands (needs setup, waiting for approval, approved, awaiting reclass); invoiced vs collected by deal; tables **By deal** and **By billback customer**. Click a deal to open its page on **Deals** | Spot old unbilled amounts and past-due invoices; filter any table and **Export CSV**; click a deal for its own dashboard |
-| Billback Queue | Every Pending line on 13190: deal, billing type, who it bills, status; a **Docs** link on each bill (**No backup** when nothing is attached) | Click a line to see its bill's documents beside its lines; fix exceptions; select lines and **Stamp** any the webhook missed; filter by **Bill date from** and **to**; **Review for approval** |
+| Billback Queue | Every line on 13190 still to be billed back or expensed, whether or not the vendor has been paid: deal, billing type, who it bills, status; a **Docs** link on each bill (**No backup** when nothing is attached) | Click a line to see its bill's documents beside its lines; fix exceptions; select lines and **Stamp** any the webhook missed; filter by **Bill date from** and **to**; **Review for approval** |
 | Deals | Every Deals tag with its open amount, and a red count of deals needing setup. Each set-up deal opens on its dashboard: where its money stands, open lines, who pays and splits over time, unbilled by age and by category, invoices and recent activity; its setup is under **Setup & split** | Check a deal's progress and past-due invoices; click a line for its bill's documents; **Export CSV** of its open lines or invoices; set up new deals; pick each Allocation deal's own split ($ or %) or saved allocation; set approvers; **Rename or delete** a deal; **Import** deal setup and splits from a CSV file (admins) |
 | Allocations | Saved allocations: owners with $ and %, splits over time, the deals using each | Create one, change its split from a date, edit, or delete one that no deal uses and that has never split an invoiced or reclassed line (admins) |
 | Approvals | The run grouped by deal, with each deal's total and status, for all open lines or only the bill dates you pick | Set **Bill date from** and **to**; **Approve** or **Send back** each deal with a note, or **Approve all** the deals waiting for you; click a line count to see those lines and decide there |
