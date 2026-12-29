@@ -85,6 +85,17 @@ export function groupForPicks(g, picks) {
   return withLines(g, g.openLines.filter((l) => picks.get(String(l.lineId)) === g.linePrints[l.lineId]));
 }
 
+// Open lines not already sent back.
+export const undecidedLines = (g) => g.openLines.filter((l) => g.lineStatus.get(l.lineId) !== 'sent_back');
+
+// What a decision on the whole deal covers. A line sent back on its own keeps
+// its note and isn't swept up with the rest; once only sent-back lines are
+// left, the decision covers those.
+export function wholeDeal(g) {
+  const waiting = undecidedLines(g);
+  return waiting.length && waiting.length < g.openLines.length ? withLines(g, waiting) : g;
+}
+
 export const approvedLineIds = (groups) => new Set((groups || []).flatMap((g) => g.lines.filter((l) => g.lineStatus.get(l.lineId) === 'approved').map((l) => l.lineId)));
 
 // The deal's approver decides; with no approver set, an admin can.

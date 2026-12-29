@@ -42,12 +42,13 @@ import { connectionLoaded, connection, saveConnection, clearConnection, loadConn
 import { getStore, StoreError, ShareTakenError } from './store.js';
 
 const campfireApi = { createInvoice, uploadFile, getBill, updateBill, getInvoice, updateInvoice, createJournalEntry, entityInvoiceMessage, entityLogo, fetchLogo };
-import { dealGroups, withStatus, groupForPicks, canDecide, customerReady, groupsInDates, inBillDates, approvedLineIds } from './approvals.js';
+import { dealGroups, withStatus, groupForPicks, wholeDeal, undecidedLines, canDecide, customerReady, groupsInDates, inBillDates, approvedLineIds } from './approvals.js';
 import { startInvoice, advanceRun, prepareInvoice, retagRun, paymentInfoFor, logoFor, rebuildPdf, todayET, productId } from './invoicing.js';
 import { buildInvoicePdf, invoiceFilename } from './invoice-pdf.js';
 
 const STATIC = {
   '/static/invoices.js': { file: '../public/invoices.js', type: 'text/javascript; charset=utf-8' },
+  '/static/approvals.js': { file: '../public/approvals.js', type: 'text/javascript; charset=utf-8' },
   '/static/queue.js': { file: '../public/queue.js', type: 'text/javascript; charset=utf-8' },
   '/static/docs.js': { file: '../public/docs.js', type: 'text/javascript; charset=utf-8' },
   '/static/deals.js': { file: '../public/deals.js', type: 'text/javascript; charset=utf-8' },
@@ -308,6 +309,15 @@ async function saveDecision(store, user, g, decision, note, detail = {}) {
 const n = (s, k) => Number(s.get(k)) || 0;
 // Where a form may send you back to: only a Rekindle panel path.
 const backTo = (form, fallback) => (/^\/campfire\/panel\/(bill|invoice)\/\d+$/.test(form.get('back') || '') ? form.get('back') : fallback);
+// What happened to the lines ticked on Approvals.
+function pickedFlash(s, done, skipped) {
+  const back = s.get('decision') === 'sent_back';
+  const lines = (k) => `${k} line${k === 1 ? '' : 's'}`;
+  return { ok: done > 0 && !skipped, text: [
+    done ? `${back ? 'Sent back' : 'Approved'} ${lines(done)} · $${(n(s, 'cents') / 100).toLocaleString('en-US', { minimumFractionDigits: 2 })}${s.has('noted') ? `, with your note on ${done === 1 ? 'it' : 'each'}` : ''}.` : '',
+    skipped ? `${lines(skipped)} not ${back ? 'sent back' : 'approved'}: already approved, or changed while you were looking.` : '',
+  ].filter(Boolean).join(' ') };
+}
 const SCREENS = {
   '/reclass': (ctx, url) => {
     const s = url.searchParams;
@@ -370,8 +380,9 @@ const SCREENS = {
       sent_back: { ok: true, text: 'Sent back.' },
       changed: { ok: false, text: 'The lines for that deal changed while you were looking. Review the new amounts and decide again.' },
       denied: { ok: false, text: "You're not the approver for that deal." },
+      lines: pickedFlash(s, done, skipped),
     }[r] || null;
-    return approvalsPage(ctx, flash, { from, to });
+    return approvalsPage(ctx, flash, { from, to }, s.get('open'));
   },
   '/invoices': (ctx, url) => {
     const s = url.searchParams;
@@ -1714,15 +1725,32 @@ async function handle(req, res) {
     const ctx = await screenContext(user);
     const groups = groupsInDates(ctx.groups, { from, to });
     const store = await getStore();
-    const decide = async (dealId, print, note = '') => {
-      const g = groups.find((x) => x.deal.dealsTagId === Number(dealId));
-      if (!g) return 'changed';
-      if (!g.canDecide) return 'denied';
+    const byDates = from || to ? { billDates: { from, to } } : {};
+    const note = (form.get('note') || '').trim().slice(0, 500);
+    // Lines ticked: decide only those, and keep the note on each. Any that
+    // changed or were approved meanwhile are skipped and counted.
+    if (!all && form.has('line')) {
+      const deal = groups.find((x) => x.deal.dealsTagId === Number(form.get('deal')));
+      if (!deal) return back('changed');
+      if (!deal.canDecide) return back('denied');
+      const picks = new Map(form.getAll('line').map((v) => v.split(':')));
+      const g = groupForPicks(deal, picks);
+      const done = g.openLines.length;
+      if (done) await saveDecision(store, user, g, decision, note, { selected: true, ...byDates });
+      return back(`lines&decision=${decision}&n=${done}&cents=${g.openCents}&skipped=${picks.size - done}${note ? '&noted=1' : ''}&open=${deal.deal.dealsTagId}`);
+    }
+    const decide = async (dealId, print) => {
+      const found = groups.find((x) => x.deal.dealsTagId === Number(dealId));
+      if (!found) return 'changed';
+      if (!found.canDecide) return 'denied';
+      // Approve all never picks up a deal that has only sent-back lines.
+      if (all && !undecidedLines(found).length) return 'changed';
+      const g = wholeDeal(found);
       if (!g.openLines.length || g.openPrint !== print) return 'changed';
-      await saveDecision(store, user, g, decision, note, from || to ? { billDates: { from, to } } : {});
+      await saveDecision(store, user, g, decision, all ? '' : note, byDates);
       return decision;
     };
-    if (!all) return back(await decide(form.get('deal'), form.get('fingerprint'), (form.get('note') || '').trim().slice(0, 500)));
+    if (!all) return back(await decide(form.get('deal'), form.get('fingerprint')));
     let done = 0;
     let skipped = 0;
     for (const item of new Set(form.getAll('item'))) {
