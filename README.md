@@ -127,7 +127,7 @@ Setup is saved in Postgres and wins over `config/rekindle.json`, which is now on
 
 ## Creating invoices
 
-**Invoices** lists each billback customer with what it's still owed. A customer can be invoiced once its Billback Customer tag is linked to a Campfire customer (or a Campfire customer has the same name) and at least one of its lines is approved; the invoice carries only approved lines. Tick the ones to bill, **Create selected**, check the confirmation page, then **Create in Campfire**. For each customer Rekindle:
+**Invoices** lists each billback customer with what it's still owed. A customer can be invoiced once its Billback Customer tag is linked to a Campfire customer (or a Campfire customer has the same name) and at least one of its lines is approved; the invoice carries only approved lines. Click a customer to see its lines and untick any to leave for a later invoice; they stay approved. Tick the customers to bill, **Create selected**, check the confirmation page, then **Create in Campfire**. For each customer Rekindle:
 
 1. **Reserves** the bill-line shares in its database. A share already on an invoice is refused, so nothing is billed twice, even with two clicks at once.
 2. **Creates the invoice** in Campfire: one line per source bill line (or per owner's share of a split line), on the invoice product, with a reference (`RK-…`) in the invoice's reference number. Each line carries the source line's **department** and its tags (Deals, Recharge Category, Class, any others), plus the **Billback Customer** it's billed to and **Billback Status = Billed**. If Campfire doesn't keep the tags on create, Rekindle sets them on the invoice's lines right after.
