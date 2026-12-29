@@ -100,3 +100,39 @@ test('approvals recorded before line-level prints still hold', async () => {
   assert.equal(run(old), 'approved');
   assert.equal(run({ ...old, fingerprint: 'other' }), 'changed');
 });
+
+test('the queue approves only the ticked lines, under each deal\'s approver', async () => {
+  // A new bill with two lines on the same deal and date, like two Fund I bills.
+  const b = copy(3, 'DAY-THREE', '2026-12-05', 9000000);
+  const twin = structuredClone(b.lines[2]);
+  twin.id += 77;
+  b.lines.push(twin);
+  bills.push(b);
+  const D3 = 'from=2026-12-05&to=2026-12-05&deal=Fund+I';
+  const picks = (html) => [...html.matchAll(/name="line" value="([^"]+)"[^>]*data-approve/g)].map((m) => m[1]);
+  const [one, two] = picks(await page(`/?${D3}`));
+  assert.ok(one && two, 'both lines can be ticked');
+
+  // Not the approver: no approve button or ticks, and a forged post does nothing.
+  const pat = await (await fetch(`${base}/?${D3}`, { headers: { cookie: cookie('pat@campfire.ai') } })).text();
+  assert.equal(picks(pat).length, 0);
+  assert.doesNotMatch(pat, /approve-selected/);
+  assert.match(await post('/approvals/approve-lines', { line: one, back: D3 }, 'pat@campfire.ai'), /approved=0&cents=0&skipped=1/);
+  assert.equal((await fetch(base + '/approvals/approve-lines', { method: 'POST', redirect: 'manual', body: new URLSearchParams({ line: one }) })).headers.get('location'), '/login');
+  // A line with no print, or one from an old amount, isn't approved.
+  assert.match(await post('/approvals/approve-lines', { line: one.split(':')[0] }), /approved=0/);
+  assert.match(await post('/approvals/approve-lines', { line: `${one.split(':')[0]}:0000000000000000` }), /approved=0/);
+  assert.match(await page(await post('/approvals/approve-lines', {})), /Nothing selected to approve/);
+
+  const to = await post('/approvals/approve-lines', { line: one, back: D3 });
+  assert.match(to, /deal=Fund\+I/, 'the filters stay');
+  const after = await page(to);
+  assert.match(after, /Approved 1 line · \$/);
+  assert.deepEqual(picks(after), [two], 'only the other line is left');
+  assert.match(after, /title="Already approved"/);
+  assert.match(await page('/approvals?from=2026-12-05&to=2026-12-05'), /Partly approved/);
+  // Approving it again is skipped.
+  assert.match(await post('/approvals/approve-lines', { line: one }), /approved=0&cents=0&skipped=1/);
+  // The invoice takes the approved line only.
+  assert.match(await page('/invoices?from=2026-12-05&to=2026-12-05'), /Approved lines ready/);
+});
