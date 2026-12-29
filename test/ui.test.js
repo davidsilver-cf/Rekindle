@@ -168,7 +168,7 @@ test('Deals: an approval from the database (a Date) shows its date, not Invalid 
 });
 
 test('queue tiles: totals always, plus a second row for the filtered lines', () => {
-  const tiles = (qs) => [...queuePage(ctx(), null, readFilters(new URLSearchParams(qs))).matchAll(/<div class="grid4">[\s\S]*?\n<\/div>/g)].map((m) => [...m[0].matchAll(/<strong[^>]*>([^<]*)</g)].map((x) => x[1]));
+  const tiles = (qs) => [...queuePage(ctx(), null, readFilters(new URLSearchParams(qs))).matchAll(/<div class="grid4(?: filtered)?">[\s\S]*?\n<\/div>/g)].map((m) => [...m[0].matchAll(/<strong[^>]*>([^<]*)</g)].map((x) => x[1]));
   const [total, ...none] = tiles('');
   assert.equal(none.length, 0);
   const [same, filtered] = tiles('deal=Fund II');
