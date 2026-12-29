@@ -669,6 +669,9 @@ const FILTER_KEYS = ['group', 'from', 'to', 'cust'];
 const invoiceFilterQuery = (f) => FILTER_KEYS.filter((k) => f?.[k]).map((k) => `${k}=${encodeURIComponent(f[k])}`).join('&');
 const filterInputs = (f) => FILTER_KEYS.filter((k) => f?.[k]).map((k) => `<input type="hidden" name="${k}" value="${esc(f[k])}">`).join('');
 
+// One customer's share of one bill line, as the Invoices forms post it.
+export const lineKey = (lineId, customerName) => `${lineId}:${customerName}`;
+
 export function invoicesPage(ctx, selected, flash = null) {
   const { plan } = ctx;
   const pick = plan.customers.find((c) => c.customer.name === selected) || plan.customers[0];
@@ -707,29 +710,35 @@ ${groups.length ? `<label class="filter"><span>Billing group</span><select name=
       const box = canCreate && ok
         ? `<input type="checkbox" class="pick" name="customer" value="${esc(c.customer.name)}" form="create-form" aria-label="Select ${esc(c.customer.name)}">`
         : `<input type="checkbox" disabled aria-label="${esc(c.customer.name)} can't be invoiced yet">`;
-      return `<tr${c === pick ? ' style="background:var(--accent-tint)"' : ''}><td class="check">${box}</td>
-<td><a href="/invoices?customer=${encodeURIComponent(c.customer.name)}${keep}"><b>${esc(c.customer.name)}</b></a></td>
-<td class="wrap">${esc(deals.join(', '))}</td><td>${c.sources.length}</td><td class="num">${usd(c.cents)}</td><td>${status}</td></tr>`;
+      return `<tr data-customer="${esc(c.customer.name)}"${c === pick ? ' style="background:var(--accent-tint)"' : ''}><td class="check">${box}</td>
+<td><a href="/invoices?customer=${encodeURIComponent(c.customer.name)}${keep}" class="show-lines"><b>${esc(c.customer.name)}</b></a></td>
+<td class="wrap">${esc(deals.join(', '))}</td><td class="line-count">${c.sources.length}</td><td class="num line-total">${usd(c.cents)}</td><td>${status}</td></tr>`;
     })
     .join('');
 
-  // Preview: every line for this customer; lines not yet approved
-  // are marked and left out of Total due.
-  const pendingFor = pick ? ctx.waiting?.get(pick.customer.name) : null;
-  const previewLine = (s, pending) => {
-    const l = linesById.get(s.lineId);
-    const label = s.percent < 100 ? `${esc(l.rechargeCategory ?? 'Other')} · ${esc(l.dealsTag)} allocation (${esc(fmtPct(s.percent))}%)` : `${esc(l.rechargeCategory ?? 'Other')} · ${esc(l.dealsTag)}`;
-    const note = s.percent < 100 ? `${esc(fmtPct(s.percent))}% of ${usd(l.amountCents)} · ${esc(l.billNumber)}` : `${esc(l.description)} · ${esc(l.billNumber)}`;
-    return `<tr${pending ? ' style="opacity:.75"' : ''}><td style="padding-left:0;white-space:normal">${label}${pending ? ` ${pill('Pending approval', 'background:var(--warn-tint);color:var(--warn)')}` : ''}<div class="small muted">${note}</div></td><td class="num" style="padding-right:0">${pending ? `<span class="muted">${usd(s.cents)}</span>` : usd(s.cents)}</td></tr>`;
+  // Preview: every line for a customer; lines not yet approved are marked and
+  // left out of Total due. Admins untick the lines to leave for a later invoice.
+  // Every customer's preview is on the page, one showing at a time, so ticks
+  // survive moving between customers and one press posts them all.
+  const previewOf = (c) => {
+    const name = c.customer.name;
+    const pendingFor = ctx.waiting?.get(name);
+    const canPick = canCreate && Boolean(c.customer.customerId) && c.cents > 0;
+    const line = (x, pending) => {
+      const l = linesById.get(x.lineId);
+      const label = x.percent < 100 ? `${esc(l.rechargeCategory ?? 'Other')} · ${esc(l.dealsTag)} allocation (${esc(fmtPct(x.percent))}%)` : `${esc(l.rechargeCategory ?? 'Other')} · ${esc(l.dealsTag)}`;
+      const note = [x.percent < 100 ? `${esc(fmtPct(x.percent))}% of ${usd(l.amountCents)}` : esc(l.description), esc(l.billNumber), esc(shortDate(l.billDate))].filter(Boolean).join(' · ');
+      const box = !canPick ? '' : `<td class="check" style="padding-left:0">${pending ? '' : `<input type="checkbox" class="line-pick" name="line" value="${esc(lineKey(x.lineId, name))}" form="create-form" checked data-cents="${x.cents}" aria-label="Include ${esc(l.rechargeCategory ?? 'Other')}, ${esc(l.billNumber)}, ${usd(x.cents)}">`}</td>`;
+      return `<tr${pending ? ' style="opacity:.75"' : ''}>${box}<td style="padding-left:0;white-space:normal">${label}${pending ? ` ${pill('Pending approval', 'background:var(--warn-tint);color:var(--warn)')}` : ''}<div class="small muted">${note}</div></td><td class="num" style="padding-right:0">${pending ? `<span class="muted">${usd(x.cents)}</span>` : usd(x.cents)}</td></tr>`;
+    };
+    const pad = canPick ? '<td class="check" style="padding-left:0"></td>' : '';
+    const lineRows = [...c.sources.map((x) => line(x, false)), ...(pendingFor?.sources || []).map((x) => line(x, true))].join('');
+    return `<div class="card side pad preview" data-customer="${esc(name)}" style="gap:16px"${c === pick ? '' : ' hidden'}><div><span class="small muted">Invoice preview</span><div style="font-size:18px;font-weight:700">${esc(name)}</div></div>
+${canPick ? '<p class="small muted" style="margin:0">Untick any line to leave it off. It stays approved for a later invoice.</p>' : ''}
+<table><thead><tr>${canPick ? `<th class="check" style="padding-left:0"><input type="checkbox" class="line-all" checked aria-label="Include all of ${esc(name)}'s approved lines"></th>` : ''}<th style="padding-left:0">Description</th><th class="num" style="padding-right:0">Amount</th></tr></thead><tbody>${lineRows}</tbody>
+<tfoot><tr class="due">${pad}<td style="padding-left:0">Total due</td><td class="num" style="padding-right:0">${usd(c.cents)}</td></tr>${pendingFor ? `<tr>${pad}<td style="padding-left:0;font-weight:400" class="muted">Amount pending approval</td><td class="num muted" style="padding-right:0;font-weight:400">${usd(pendingFor.cents)}</td></tr>` : ''}</tfoot></table>${pendingFor ? `<p class="small muted" style="margin:0">Total due is what this invoice bills now. Lines pending approval stay for a later invoice once ${waitingLinks(ctx, pendingFor.deals)} ${pendingFor.deals.length === 1 ? 'is' : 'are'} approved.</p>` : ''}${c.cents > 0 ? `<a class="btn draft-pdf" href="/invoices/pdf?customer=${encodeURIComponent(name)}${keep}" target="_blank" rel="noopener">Download PDF (draft)</a>` : ''}</div>`;
   };
-  const lineRows = pick
-    ? [...pick.sources.map((s) => previewLine(s, false)), ...(pendingFor?.sources || []).map((s) => previewLine(s, true))].join('')
-    : '';
-  const preview = pick
-    ? `<div class="card side pad" style="gap:16px"><div><span class="small muted">Invoice preview</span><div style="font-size:18px;font-weight:700">${esc(pick.customer.name)}</div></div>
-<table><thead><tr><th style="padding-left:0">Description</th><th class="num" style="padding-right:0">Amount</th></tr></thead><tbody>${lineRows}</tbody>
-<tfoot><tr><td style="padding-left:0">Total due</td><td class="num" style="padding-right:0">${usd(pick.cents)}</td></tr>${pendingFor ? `<tr><td style="padding-left:0;font-weight:400" class="muted">Amount pending approval</td><td class="num muted" style="padding-right:0;font-weight:400">${usd(pendingFor.cents)}</td></tr>` : ''}</tfoot></table>${pendingFor ? `<p class="small muted" style="margin:0">Total due is what this invoice bills now. Lines pending approval stay for a later invoice once ${waitingLinks(ctx, pendingFor.deals)} ${pendingFor.deals.length === 1 ? 'is' : 'are'} approved.</p>` : ''}${pick.cents > 0 ? `<a class="btn" href="/invoices/pdf?customer=${encodeURIComponent(pick.customer.name)}${keep}" target="_blank" rel="noopener">Download PDF (draft)</a>` : ''}</div>`
-    : '';
+  const preview = plan.customers.map(previewOf).join('');
 
   let why = '';
   if (!ctx.admin) why = 'Only admins can create invoices.';
@@ -743,15 +752,15 @@ ${groups.length ? `<label class="filter"><span>Billing group</span><select name=
   const flashHtml = flash ? `<div class="banner ${flash.ok ? 'good' : 'bad'}" style="white-space:pre-line">${esc(flash.text)}</div>` : '';
 
   return layout({
-    active: 'invoices', title: 'Invoices', ctx, scripts: ['/static/queue.js'],
-    body: `${flashHtml}${setupNote}<div class="head"><div><h1 class="title">Create invoices</h1><p class="sub">One invoice per billback customer, with its approved lines. Lines not yet approved wait for a later invoice.</p></div>
-${canCreate ? `<form id="create-form" method="post" action="/invoices/confirm" class="inline">${filterInputs(f)}<label class="filter" style="min-width:160px"><span>Invoice date</span><input type="date" name="date" value="${esc(todayLocal())}" required></label><button class="btn primary" type="submit" id="stamp-selected" data-verb="Create">Create selected</button></form>` : `<button class="btn primary" type="button" disabled title="${esc(why)}">Create selected</button>`}</div>
+    active: 'invoices', title: 'Invoices', ctx, scripts: ['/static/queue.js', '/static/invoices.js'],
+    body: `${flashHtml}${setupNote}<div class="head"><div><h1 class="title">Create invoices</h1><p class="sub">One invoice per billback customer, with the approved lines you pick. Click a customer to choose its lines; anything left off waits for a later invoice.</p></div>
+${canCreate ? `<form id="create-form" method="post" action="/invoices/confirm" class="inline"><input type="hidden" name="lines" value="chosen">${filterInputs(f)}<label class="filter" style="min-width:160px"><span>Invoice date</span><input type="date" name="date" value="${esc(todayLocal())}" required></label><button class="btn primary" type="submit" id="stamp-selected" data-verb="Create">Create selected</button></form>` : `<button class="btn primary" type="button" disabled title="${esc(why)}">Create selected</button>`}</div>
 ${why && ctx.admin ? `<p class="sub" style="margin:0">${esc(why)}</p>` : ''}
 ${groupBar}${filterNote}
 <div class="split"><div class="wide" style="display:flex;flex-direction:column;gap:16px"><div class="card">
 <div class="selbar"><span>${plan.customers.length} customer${plan.customers.length === 1 ? '' : 's'} to invoice · ${usd(plan.totals.billedCents)}</span>${canCreate ? '<span id="sel-count" aria-live="polite"></span>' : ''}</div>
 <div class="scroll"><table><thead><tr><th class="check">${canCreate ? '<input type="checkbox" id="select-all" aria-label="Select all customers ready to invoice">' : ''}</th><th>Customer</th><th>Deals</th><th>Lines</th><th class="num">Amount</th><th>Status</th></tr></thead>
-<tbody>${rows || `<tr><td colspan="6" class="muted">${grp ? 'Nothing to invoice in this billing group.' : 'Nothing left to invoice.'}</td></tr>`}</tbody><tfoot><tr><td></td><td colspan="3">Total</td><td class="num">${usd(plan.totals.billedCents)}</td><td></td></tr></tfoot></table></div></div>
+<tbody>${rows || `<tr><td colspan="6" class="muted">${grp ? 'Nothing to invoice in this billing group.' : 'Nothing left to invoice.'}</td></tr>`}</tbody><tfoot><tr><td></td><td colspan="3">Total</td><td class="num" id="lines-total">${usd(plan.totals.billedCents)}</td><td></td></tr></tfoot></table></div></div>
 </div>
 ${preview}</div>
 ${historyTable(ctx)}`,
@@ -760,9 +769,9 @@ ${historyTable(ctx)}`,
 
 export function confirmInvoicesPage(ctx, chosen, date = null) {
   const total = chosen.reduce((s, c) => s + c.customer.cents, 0);
-  const rows = chosen.map((c) => `<tr><td><b>${esc(c.customer.customer.name)}</b><input type="hidden" name="customer" value="${esc(c.customer.customer.name)}"></td>
-<td>${c.request.lines.length}</td><td>${esc(c.request.invoice_date)}</td><td>${esc(c.request.due_date)}</td><td class="num">${usd(c.customer.cents)}</td>
-<td>${c.problems.length ? `<span class="no" style="white-space:normal">${esc(c.problems.join(' '))}</span>` : pill('Ready', 'background:var(--good-tint);color:var(--good)')}${ctx.waiting?.get(c.customer.customer.name) ? `<div class="small muted" style="white-space:normal">Left off (waiting for approval): ${usd(ctx.waiting.get(c.customer.customer.name).cents)} · ${waitingLinks(ctx, ctx.waiting.get(c.customer.customer.name).deals)}</div>` : ''}</td></tr>`).join('');
+  const rows = chosen.map((c) => `<tr><td><b>${esc(c.customer.customer.name)}</b><input type="hidden" name="customer" value="${esc(c.customer.customer.name)}">${ctx.linesChosen ? c.customer.sources.map((x) => `<input type="hidden" name="line" value="${esc(lineKey(x.lineId, c.customer.customer.name))}">`).join('') : ''}</td>
+<td>${c.customer.leftOff ? `${c.request.lines.length} of ${c.request.lines.length + c.customer.leftOff.count}` : c.request.lines.length}</td><td>${esc(c.request.invoice_date)}</td><td>${esc(c.request.due_date)}</td><td class="num">${usd(c.customer.cents)}</td>
+<td>${c.problems.length ? `<span class="no" style="white-space:normal">${esc(c.problems.join(' '))}</span>` : pill('Ready', 'background:var(--good-tint);color:var(--good)')}${c.customer.leftOff ? `<div class="small muted" style="white-space:normal">Not picked: ${c.customer.leftOff.count} approved line${c.customer.leftOff.count === 1 ? '' : 's'} · ${usd(c.customer.leftOff.cents)}, kept for a later invoice</div>` : ''}${ctx.waiting?.get(c.customer.customer.name) ? `<div class="small muted" style="white-space:normal">Left off (waiting for approval): ${usd(ctx.waiting.get(c.customer.customer.name).cents)} · ${waitingLinks(ctx, ctx.waiting.get(c.customer.customer.name).deals)}</div>` : ''}</td></tr>`).join('');
   const unapproved = chosen.filter((c) => ctx.waiting?.get(c.customer.customer.name)).length;
   const blocked = chosen.some((c) => c.problems.length);
   return layout({
@@ -771,7 +780,7 @@ export function confirmInvoicesPage(ctx, chosen, date = null) {
 <p class="sub">This creates real invoices in Campfire, attaches each PDF, and marks the source bill lines Billed. It can't be undone from Rekindle; a mistake is fixed by voiding the invoice in Campfire.</p></div>
 ${unapproved ? `<div class="banner demo">Only approved lines are invoiced. ${unapproved === 1 ? 'One customer also has' : `${unapproved} customers also have`} lines not approved yet; those are left off and stay for a later invoice.</div>` : ''}
 ${date && date < todayLocal() ? `<div class="banner demo"><b>Backdated to ${esc(date)}.</b> The invoices post in that period; make sure it isn't locked in Campfire.</div>` : ''}
-<form method="post" action="/invoices/create" class="card">${date ? `<input type="hidden" name="date" value="${esc(date)}">` : ''}${filterInputs(ctx.invoiceFilter)}<div class="scroll"><table><thead><tr><th>Customer</th><th>Invoice lines</th><th>Invoice date</th><th>Due date</th><th class="num">Amount</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
+<form method="post" action="/invoices/create" class="card">${ctx.linesChosen ? '<input type="hidden" name="lines" value="chosen">' : ''}${date ? `<input type="hidden" name="date" value="${esc(date)}">` : ''}${filterInputs(ctx.invoiceFilter)}<div class="scroll"><table><thead><tr><th>Customer</th><th>Invoice lines</th><th>Invoice date</th><th>Due date</th><th class="num">Amount</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
 <div class="pad" style="flex-direction:row;gap:8px">${blocked ? '<span class="no">Fix the problems above first.</span>' : `<button class="btn primary" type="submit" name="confirm" value="yes">Create ${chosen.length} invoice${chosen.length === 1 ? '' : 's'} in Campfire</button>`}<a class="btn" href="/invoices${invoiceFilterQuery(ctx.invoiceFilter) ? `?${invoiceFilterQuery(ctx.invoiceFilter)}` : ''}">Cancel</a></div></form>`,
   });
 }

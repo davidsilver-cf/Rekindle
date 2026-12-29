@@ -26,7 +26,7 @@ import { formatPlan } from './report.js';
 import { verifySignature } from './webhook.js';
 import { loadConfig, writeEnabled, demoMode } from './config.js';
 import { validateSetup, validateOwners } from './setup.js';
-import { apiKeyCreatedPage, queuePage, dealsPage, approvalsPage, invoicesPage, confirmInvoicesPage, loginPage, readFilters, settingsPage, panelPage, linkPage, reclassPage, confirmReclassPage, newDealPage, allocationsPage, deleteDealPage, importPage, timePage, timeImportPage, confirmTimePostPage } from './ui.js';
+import { lineKey, apiKeyCreatedPage, queuePage, dealsPage, approvalsPage, invoicesPage, confirmInvoicesPage, loginPage, readFilters, settingsPage, panelPage, linkPage, reclassPage, confirmReclassPage, newDealPage, allocationsPage, deleteDealPage, importPage, timePage, timeImportPage, confirmTimePostPage } from './ui.js';
 import { planImport, templateCsv, readUpload, looksLikeExcel, resolveCreated } from './import.js';
 import { planTimeImport, timeTemplateCsv, importTagGroups, timeBills, timeSettings, settingsProblems, startTimePost, prepareTimePost } from './time.js';
 import { listEmployees, listTagGroups, listAccounts, getJournalEntry, fileDownloadUrl, fetchFileBytes } from './campfire.js';
@@ -47,6 +47,7 @@ import { startInvoice, advanceRun, prepareInvoice, retagRun, paymentInfoFor, log
 import { buildInvoicePdf, invoiceFilename } from './invoice-pdf.js';
 
 const STATIC = {
+  '/static/invoices.js': { file: '../public/invoices.js', type: 'text/javascript; charset=utf-8' },
   '/static/queue.js': { file: '../public/queue.js', type: 'text/javascript; charset=utf-8' },
   '/static/docs.js': { file: '../public/docs.js', type: 'text/javascript; charset=utf-8' },
   '/static/deals.js': { file: '../public/deals.js', type: 'text/javascript; charset=utf-8' },
@@ -384,8 +385,10 @@ const SCREENS = {
       ].filter(Boolean).join('\n') };
     } else if (s.has('baddate')) {
       flash = { ok: false, text: 'Pick a valid invoice date.' };
+    } else if (s.has('changed')) {
+      flash = { ok: false, text: 'Nothing was created: some of the lines you picked changed or were invoiced while you were looking. Review and pick again.' };
     } else if (s.has('nothing')) {
-      flash = { ok: false, text: 'Select at least one customer that is ready to invoice.' };
+      flash = { ok: false, text: 'Select at least one customer that is ready to invoice, with at least one line.' };
     } else if (s.has('rebuilt')) {
       const r = s.get('rebuilt');
       flash = { ok: r === 'yes', text: { yes: 'New PDF attached to the invoice in Campfire, with the logo. The earlier PDF is still there too.', nologo: "New PDF attached, but without a logo: Rekindle couldn't use the entity's logo (it needs a PNG or JPEG). See entity_logo_failed in Render's Logs.", failed: "The PDF couldn't be attached; see Render's Logs (pdf_rebuild_failed).", no: 'Only issued invoices can have their PDF rebuilt.' }[r] || 'Done.' };
@@ -494,6 +497,22 @@ function invoiceView(ctx, filter = {}) {
   return { ...ctx, plan, readiness, waiting, billingGroupFilter: group ? String(group) : '', invoiceFilter: { ...f, group: group ? String(group) : '' }, customerNames };
 }
 const byBillingGroup = invoiceView;
+
+// Keep only the lines ticked on the Invoices screen (posted as lines=chosen and
+// one `line` each). It can only narrow what invoiceView allows, so an
+// unapproved or already invoiced line stays out whatever is posted. Lines left
+// off are untouched: still approved, for a later invoice. Without lines=chosen,
+// every line is kept.
+function pickLines(customer, params) {
+  if (params.get('lines') !== 'chosen') return customer;
+  const picked = new Set(params.getAll('line'));
+  const isPicked = (x) => picked.has(lineKey(x.lineId, customer.customer.name));
+  const sources = customer.sources.filter(isPicked);
+  const off = customer.sources.filter((x) => !isPicked(x));
+  if (!off.length) return customer;
+  const sum = (xs) => xs.reduce((t, x) => t + x.cents, 0);
+  return { ...customer, sources, cents: sum(sources), leftOff: { count: off.length, cents: sum(off) } };
+}
 
 // Admins from Settings, re-read from the database at most every 15 seconds.
 let adminsAt = 0;
@@ -984,8 +1003,9 @@ async function handle(req, res) {
     const store = await getStore();
     const [config, bills, invoiced] = await Promise.all([loadConfig(), loadBills(), store.invoicedShares()]);
     const plan = invoiceView(await screenContext(user), invoiceFilter(url.searchParams)).plan;
-    const customer = plan.customers.find((c) => c.customer.name === url.searchParams.get('customer'));
-    if (!customer) return send(res, 404, 'No invoice for that customer in the current run.');
+    const found = plan.customers.find((c) => c.customer.name === url.searchParams.get('customer'));
+    const customer = found && pickLines(found, url.searchParams);
+    if (!customer?.sources.length) return send(res, 404, 'No invoice for that customer in the current run.');
     const paymentInfo = await paymentInfoFor(customer, plan, { config, api: campfireApi, log: console.log });
     const logo = await logoFor(customer, plan, { config, api: campfireApi, log: console.log });
     const pdf = buildInvoicePdf({ customer, plan, branding: { ...(config.invoice || {}), ...(paymentInfo ? { paymentInfo } : {}), ...(logo ? { logo } : {}) }, invoice: { draft: true } });
@@ -1018,7 +1038,8 @@ async function handle(req, res) {
       const names = new Set(form.getAll('customer'));
       // Approval is advice, not a gate: people decide when lines are charged.
       // The screens and the confirmation page say which deals aren't approved.
-      const chosen = ctx.plan.customers.filter((c) => names.has(c.customer.name) && c.customer.customerId && c.cents > 0);
+      const chosen = ctx.plan.customers.filter((c) => names.has(c.customer.name) && c.customer.customerId).map((c) => pickLines(c, form)).filter((c) => c.cents > 0);
+      ctx.linesChosen = form.get('lines') === 'chosen';
       const back = filterQuery(ctx.invoiceFilter) ? `&${filterQuery(ctx.invoiceFilter)}` : '';
       if (!chosen.length) return redirect(res, `/invoices?nothing=1${back}`);
       // Invoice date: today unless the person picked another (backdating allowed).
@@ -1028,6 +1049,13 @@ async function handle(req, res) {
       if (url.pathname === '/invoices/confirm' || form.get('confirm') !== 'yes') {
         const preview = chosen.map((customer) => ({ customer, ...prepareInvoice({ customer, plan: ctx.plan, config: ctx.config, date, ref: 'preview' }) }));
         return html(res, confirmInvoicesPage(ctx, preview, date));
+      }
+
+      // Create exactly what was confirmed: if a confirmed line has since been
+      // invoiced, changed or sent back, stop and let the person look again.
+      if (ctx.linesChosen) {
+        const now = new Set(chosen.flatMap((c) => c.sources.map((x) => lineKey(x.lineId, c.customer.name))));
+        if (form.getAll('line').some((k) => !now.has(k))) return redirect(res, `/invoices?changed=1${back}`);
       }
 
       const tally = { done: 0, partial: 0, held: 0, failed: 0 };

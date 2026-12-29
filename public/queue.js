@@ -53,4 +53,6 @@
   });
 
   refresh();
+  // Back to this page: the browser puts ticks back after this script runs.
+  window.addEventListener('pageshow', refresh);
 })();
