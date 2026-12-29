@@ -40,14 +40,16 @@ export function validateNewDeal(form, config) {
 // The Campfire customer and its linked Billback Customer tag, each found by
 // name first and reused, so a retry after a failure never duplicates.
 // tags: the Billback Customer tags already read (kept up to date), or null to read them.
+// noTerms collects new customers Campfire created without payment terms.
 // api = { createTag, createCustomer, findCustomerByName, listTags }
-export async function ensureCompany(company, { config, store, api, user, tags = null, done = [], say = () => {} }) {
+export async function ensureCompany(company, { config, store, api, user, tags = null, done = [], noTerms = [], say = () => {} }) {
   let cf = await api.findCustomerByName(company.name).catch(() => null);
   if (cf) done.push(`Used the existing Campfire customer ${company.name}`);
   else {
     cf = await api.createCustomer(company);
     done.push(`Created the Campfire customer ${company.name}`);
-    say('customer_created', { customerId: cf.id });
+    if (cf.termsSet === false) noTerms.push(company.name);
+    say('customer_created', { customerId: cf.id, termsSet: cf.termsSet });
   }
   const list = tags || (await api.listTags(config.tagGroups.billbackCustomer));
   const existing = list.find((t) => same(t.name, company.name));
@@ -71,14 +73,15 @@ export async function ensureDealTag(name, { config, api, tags = null, done = [],
 
 export async function createDeal(plan, { config, store, api, user, log = () => {} }) {
   const done = [];
+  const noTerms = [];
   const say = (event, extra = {}) => log(JSON.stringify({ event, deal: plan.name, ...extra }));
   let customer = plan.customer;
-  if (plan.newCompany) customer = await ensureCompany(plan.newCompany, { config, store, api, user, done, say });
+  if (plan.newCompany) customer = await ensureCompany(plan.newCompany, { config, store, api, user, done, noTerms, say });
   const dealTag = await ensureDealTag(plan.name, { config, api, done, say });
 
   // Setup and approver.
   await store.saveDealSetup(dealTag.id, plan.name, { billingType: plan.billingType, customer: plan.billingType === 'Deal' || plan.billingType === 'Fund' ? customer : null }, [], user.email);
   if (plan.approver) await store.setApprover(dealTag.id, plan.approver, user.email);
   await store.audit(user.email, 'deal_created', { name: plan.name, dealsTagId: dealTag.id, billingType: plan.billingType, customer: customer?.name ?? null, newCompany: Boolean(plan.newCompany) });
-  return { dealTagId: dealTag.id, done };
+  return { dealTagId: dealTag.id, done, noTerms };
 }

@@ -99,7 +99,7 @@ The steps below set these up in order.
    | Tag group | Tags | Notes |
    | --- | --- | --- |
    | Deals | one per deal | AP puts this on every reimbursable bill line |
-   | Billback Customer | one per party invoiced | Link each tag to its Campfire customer, or Rekindle can't invoice it |
+   | Billback Customer | one per party invoiced | Link each tag to its Campfire customer, or Rekindle can't invoice it. Set the customer's payment terms too (Settings → Payees): Rekindle's invoices take their terms and due date from it, and with none are due the day they're dated. Customers Rekindle creates start on Net 30 |
    | Billback Status | Pending, Bill Back, Allocated, Allocated Pending Invoice, Billed, Historical, To be expensed, Expensed, Reserved, Transferred | Rekindle reads Pending and Allocated Pending Invoice, and writes Billed |
    | Recharge Category | Legal, Travel, Diligence, ... | Groups lines on the PDF |
    | Class (optional) | the customer's classes | Copied onto invoice lines |
@@ -216,7 +216,7 @@ In Campfire, **Settings → Developer → Webhooks → New Webhook**: URL `https
 
 Run one real bill end to end with writing switched on before handing over; it catches tag, permission and posting problems while you're still on the project.
 
-**New deals.** On **Deals**, admins press **New deal**: the deal name, billing type, who it bills, and the approver. For who it bills, pick an existing Billback Customer or **New company**, which creates the Campfire customer and its linked Billback Customer tag. Rekindle creates the Deals tag in Campfire and sets the deal up in one step; an Allocation deal then needs its owners. Records that already exist are found by name and reused, so trying again never duplicates. Deals tags created directly in Campfire still work: they show **Needs setup**.
+**New deals.** On **Deals**, admins press **New deal**: the deal name, billing type, who it bills, and the approver. For who it bills, pick an existing Billback Customer or **New company**, which creates the Campfire customer (on **Net 30** payment terms) and its linked Billback Customer tag. Rekindle creates the Deals tag in Campfire and sets the deal up in one step; an Allocation deal then needs its owners. Records that already exist are found by name and reused, so trying again never duplicates. Deals tags created directly in Campfire still work: they show **Needs setup**.
 
 **Set up each deal.** Open **Deals**. Every Deals tag in Campfire is listed; new ones show **Needs setup** and their lines are held as exceptions until set up. For each deal choose the billing type, then the billback customer (Deal or Fund), or for an Allocation deal its **Allocation**: **Own split** (owners entered on the deal) or a **saved allocation** from the Allocations tab. Set the deal's **approver**.
 
@@ -325,7 +325,7 @@ Inside Campfire's own records:
 1. Billback Queue: check Exceptions is 0. A deal tag that **needs setup** links straight to its setup. Click any bill marked **No backup** to check whether its receipt should be attached in Campfire before it's invoiced.
 2. Time: import the period's hours and **Post** them, so they're approved and invoiced with the deals' expenses.
 3. Click **Review for approval**; each approver approves their deals, by bill date if you prefer.
-4. Invoices: create invoices for the customers you're ready to bill (each invoice carries only approved lines, and you can untick any in the preview; the confirmation page lists what's left off) and check the totals against the queue. To invoice one Billing group at a time (for example Fund deals separately from Deal deals), pick it in the **Billing group** filter first: amounts and invoices then include only that group's deals, and the rest wait for their own invoices. Set the **Invoice date** first if they should be dated earlier (for example month-end); the due date follows the terms from that date, and the confirmation page flags a backdated date so you can check the period isn't locked.
+4. Invoices: create invoices for the customers you're ready to bill (each invoice carries only approved lines, and you can untick any in the preview; the confirmation page lists what's left off) and check the totals against the queue. To invoice one Billing group at a time (for example Fund deals separately from Deal deals), pick it in the **Billing group** filter first: amounts and invoices then include only that group's deals, and the rest wait for their own invoices. Set the **Invoice date** first if they should be dated earlier (for example month-end); the due date follows the customer's payment terms from that date, and the confirmation page flags a backdated date so you can check the period isn't locked.
 5. Reclass: post the month's Expense lines and expensed shares (date it month-end if you close that way).
 6. Check Invoice history and Reclass history are all **Complete**.
 7. Dashboard: review **Unbilled over 90 days** and past-due invoices, and export the By deal table if the controller wants it for the close file.
@@ -386,6 +386,7 @@ Most problems show as a red banner in Rekindle or a line in Render's **Logs**; m
 | Dashboard: red banner **Couldn't read invoices from Campfire**; Invoiced and Collected show $0 | The app can't read invoices (Render's Logs show `dashboard_invoices_failed`) | Give the app Accounting → Invoices (Step 3b), then Reconnect; the unbilled side still works meanwhile |
 | Dashboard: an invoice made by hand isn't counted | Its lines have no Deals tag | Add the Deals tag to the invoice lines in Campfire; the dashboard refreshes within 2 minutes |
 | No **Payment Information** box on the PDF | The entity's Invoice Message is blank, or Campfire refused Rekindle's read of the entity (Render's Logs show `entity_message_failed`) | Fill in Invoice Message on the entity; for a refusal, check the app's permissions (Step 3b) and Settings → fallbacks. The invoice is created either way |
+| An invoice is due the day it's dated, with no terms | Its Campfire customer has no payment terms | Set **Terms** on the customer in Campfire (Settings → Payees → Edit → Show Additional Information). Later invoices follow them; for one already issued, change the terms and due date on the invoice in Campfire |
 | Invoice lines missing tags | Invoice made before tags were sent, or Campfire dropped them | **Re-apply tags** on the run or the invoice panel |
 | New bills don't stamp on their own | Webhook missing, or writing off | Step 3f; `REKINDLE_WRITE=true`; or Stamp from the queue |
 | New deal: "Campfire refused part of this" | The app can't create tags or customers yet | Keep `CAMPFIRE_API_KEY` (Rekindle uses it for refused calls); try again: anything already created is reused |

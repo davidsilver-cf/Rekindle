@@ -31,7 +31,7 @@ const fake = http.createServer((req, res) => {
     body = Buffer.concat(body).toString();
     const url = new URL(req.url, 'http://x');
     const json = (status, obj) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(obj)); };
-    if (url.pathname === '/coa/api/v1/bill' && req.method === 'GET') return json(200, { results: bills });
+    if (url.pathname === '/coa/api/v1/bill' && req.method === 'GET') return json(200, { results: bills.map((b) => ({ ...b, payment_term_name: 'Net 30' })) });
     const m = url.pathname.match(/^\/coa\/api\/v1\/bill\/(\d+)$/);
     if (m && req.method === 'GET') return json(200, bills.find((b) => b.id === Number(m[1])));
     if (m && req.method === 'PATCH') {
@@ -65,7 +65,9 @@ const fake = http.createServer((req, res) => {
     if (url.pathname === '/coa/api/v1/tag' || url.pathname === '/coa/api/tag') { const r = (tags[url.searchParams.get('group')] || []).filter((t) => t.is_active !== false); return json(200, { results: r }); }
     if (url.pathname === '/coa/api/vendor' && req.method === 'GET') return json(200, { results: customers.filter((c) => c.name.toLowerCase().includes((url.searchParams.get('q') || '').toLowerCase())) });
     if (url.pathname === '/coa/api/vendor' && req.method === 'POST') {
-      const c = { id: 3000000 + customers.length + 1, vendor_type: 'customer', ...JSON.parse(body) };
+      const sentBody = JSON.parse(body);
+      if (failNext === 'terms400' && sentBody.terms) return json(400, { terms: ['not allowed'] });
+      const c = { id: 3000000 + customers.length + 1, vendor_type: 'customer', ...sentBody };
       customers.push(c);
       sent.customers.push(c);
       return json(201, c);
@@ -210,6 +212,9 @@ test('New deal: creates the company, its Billback Customer tag and the Deals tag
   assert.deepEqual(sent.customers.map((c) => [c.vendor_type, c.name, c.email]), [['customer', 'Atlas Holdings', 'ap@atlas.com']]);
   assert.deepEqual(sent.tags.map((t) => [t.name, t.group]), [['Atlas Holdings', 46612], ['Project Atlas', 46588]]);
   assert.equal(sent.tags[0].customer, sent.customers[0].id);
+  // New customers start on Net 30, using the workspace's own term (learned from its bills here).
+  assert.equal(sent.customers[0].terms, 'net_30');
+  assert.equal(sent.customers[0].payment_term, 113409);
   const page2 = await (await get('/deals?deal=Project%20Atlas')).text();
   assert.match(page2, /Deal · bills Atlas Holdings/);
   assert.match(page2, /<b>pat@campfire\.ai<\/b> approves/);
@@ -432,4 +437,14 @@ test('Import: new deals and companies are created in Campfire on save, set up, a
   assert.match(again, /already matches/);
   assert.equal(sent.customers.length, before.customers + 2);
   assert.equal(sent.tags.length, before.tags + 4);
+});
+
+test('New company: if Campfire refuses the terms, the customer is still created and the screen says to set them', async () => {
+  failNext = 'terms400';
+  const r = await post('/deals/create', { name: 'Project Cinder', billingType: 'Deal', customer: 'new', companyName: 'Cinder Co' });
+  failNext = null;
+  assert.equal(r.headers.get('location'), '/deals?deal=Project%20Cinder&created=1&noterms=1');
+  assert.equal(sent.customers.at(-1).name, 'Cinder Co');
+  assert.equal(sent.customers.at(-1).terms, undefined);
+  assert.match(await (await get(r.headers.get('location'))).text(), /set its payment terms in Campfire/);
 });

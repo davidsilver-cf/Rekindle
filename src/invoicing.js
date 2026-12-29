@@ -40,7 +40,7 @@ export function invoiceLineTags(sourceTags, customerTagId, config) {
 export const productId = (config) => Number(config.saved?.['invoice.productId'] ?? (process.env.REKINDLE_INVOICE_PRODUCT_ID || config.invoice?.productId)) || null;
 
 // Everything needed to create one customer's invoice, or the reasons it can't be.
-export function prepareInvoice({ customer, plan, config, date = todayET(), ref, paymentInfo = null }) {
+export function prepareInvoice({ customer, plan, config, date = todayET(), ref, paymentInfo = null, terms = null }) {
   const problems = [];
   const product = productId(config);
   if (!product) problems.push('No invoice product is set (Settings → Workspace setup). Use the number of the Campfire product whose Invoice Credit Account is 13190 Unbilled Receivable.');
@@ -52,7 +52,8 @@ export function prepareInvoice({ customer, plan, config, date = todayET(), ref, 
   if (entities.size > 1) problems.push('These lines come from bills in more than one Campfire entity. Invoice each entity separately.');
   const entityId = [...entities][0] ?? null;
 
-  const termsDays = Number.isInteger(config.invoice?.termsDays) ? config.invoice.termsDays : 0;
+  // The customer's own terms in Campfire, else the ones in config/rekindle.json.
+  const termsDays = terms ? terms.days : Number.isInteger(config.invoice?.termsDays) ? config.invoice.termsDays : 0;
   const dueDate = addDays(date, termsDays);
   const d = invoiceData({ customer, plan, branding: config.invoice || {}, invoice: { date } });
 
@@ -87,6 +88,8 @@ export function prepareInvoice({ customer, plan, config, date = todayET(), ref, 
     client: clientId,
     invoice_date: date,
     due_date: dueDate,
+    ...(terms?.payment_term ? { payment_term: terms.payment_term } : {}),
+    ...(terms?.terms ? { terms: terms.terms } : {}),
     ref_number: ref,
     ...(config.invoice?.message || paymentInfo ? { message_on_invoice: config.invoice?.message || paymentInfo } : {}),
     lines,
@@ -107,6 +110,7 @@ export function prepareInvoice({ customer, plan, config, date = todayET(), ref, 
     plan: { lines: customer.sources.map((s) => linesById.get(s.lineId)) },
     date,
     paymentInfo,
+    terms,
   };
 
   return {
@@ -233,9 +237,9 @@ export async function advanceRun(runId, { store, api, config, log = () => {} }) 
 
   if (run.status === 'created') {
     try {
-      const { customer, plan, date, paymentInfo } = run.payload.pdfInput;
+      const { customer, plan, date, paymentInfo, terms } = run.payload.pdfInput;
       const logo = await logoFor(customer, plan, { config, api, log });
-      const pdf = buildInvoicePdf({ customer, plan, branding: { ...(config.invoice || {}), ...(paymentInfo ? { paymentInfo } : {}), ...(logo ? { logo } : {}) }, invoice: { date, number: run.invoice_number, draft: false } });
+      const pdf = buildInvoicePdf({ customer, plan, branding: { ...(config.invoice || {}), ...termsBranding(terms), ...(paymentInfo ? { paymentInfo } : {}), ...(logo ? { logo } : {}) }, invoice: { date, number: run.invoice_number, draft: false } });
       await store.updateRun(run.id, { pdf });
       await api.uploadFile({ model: 'invoice', objectId: run.campfire_invoice_id, filename: invoiceFilename(`${run.invoice_number}-${run.customer_name}`, false), data: pdf });
       await store.updateRun(run.id, { status: 'pdf_attached', error: tagNoteOf(run) });
@@ -290,10 +294,10 @@ export async function advanceRun(runId, { store, api, config, log = () => {} }) 
 export async function rebuildPdf(runId, { store, api, config, log = () => {} }) {
   const run = await store.getRun(runId);
   if (!run || !run.campfire_invoice_id || !['pdf_attached', 'complete'].includes(run.status)) return { ok: false, reason: 'not_issued' };
-  const { customer, plan, date } = run.payload.pdfInput;
+  const { customer, plan, date, terms } = run.payload.pdfInput;
   const paymentInfo = (await paymentInfoFor(customer, plan, { config, api, log })) || run.payload.pdfInput.paymentInfo || null;
   const logo = await logoFor(customer, plan, { config, api, log });
-  const pdf = buildInvoicePdf({ customer, plan, branding: { ...(config.invoice || {}), ...(paymentInfo ? { paymentInfo } : {}), ...(logo ? { logo } : {}) }, invoice: { date, number: run.invoice_number, draft: false } });
+  const pdf = buildInvoicePdf({ customer, plan, branding: { ...(config.invoice || {}), ...termsBranding(terms), ...(paymentInfo ? { paymentInfo } : {}), ...(logo ? { logo } : {}) }, invoice: { date, number: run.invoice_number, draft: false } });
   const filename = invoiceFilename(`${run.invoice_number}-${run.customer_name}`, false).replace(/\.pdf$/i, `-rebuilt-${todayET()}.pdf`);
   await api.uploadFile({ model: 'invoice', objectId: run.campfire_invoice_id, filename, data: pdf });
   await store.updateRun(run.id, { pdf });
@@ -314,6 +318,18 @@ export async function paymentInfoFor(customer, plan, { config, api, log = () => 
   }
 }
 
+// The customer's payment terms in Campfire, or null. Never blocks an invoice.
+export async function termsFor(customer, { api, log = () => {} }) {
+  const id = customer.customer.customerId;
+  if (!id || !api?.customerTerms) return null;
+  try { return await api.customerTerms(id); } catch (err) {
+    log(JSON.stringify({ event: 'customer_terms_failed', customer: id, error: err.message }));
+    return null;
+  }
+}
+// How those terms show on the PDF, over any set in config/rekindle.json.
+export const termsBranding = (terms) => (terms ? { terms: terms.name, termsDays: terms.days } : {});
+
 // The PDF logo: the entity's logo in Campfire, or config.invoice.logoUrl when
 // set. A missing or unreadable logo never blocks an invoice.
 export async function logoFor(customer, plan, { config, api, log = () => {} }) {
@@ -331,7 +347,8 @@ export async function logoFor(customer, plan, { config, api, log = () => {} }) {
 export async function startInvoice({ customer, plan, config, store, api, user, date, log }) {
   const ref = `RK-${Date.now().toString(36).toUpperCase()}-${customer.customer.billbackTagId}`;
   const paymentInfo = await paymentInfoFor(customer, plan, { config, api, log });
-  const prep = prepareInvoice({ customer, plan, config, date, ref, paymentInfo });
+  const terms = await termsFor(customer, { api, log });
+  const prep = prepareInvoice({ customer, plan, config, date, ref, paymentInfo, terms });
   if (prep.problems.length) return { ok: false, problems: prep.problems };
   const id = await store.reserveInvoice({ ...prep.run, created_by: user.email }, prep.items);
   await store.audit(user.email, 'invoice_start', { ref, customer: customer.customer.name, cents: customer.cents, lines: prep.items.map((i) => i.lineId) });
