@@ -101,6 +101,7 @@ tfoot td{font-weight:700;border-bottom:none}
 .filter input,.filter select{min-height:40px;padding:0 10px;border:1px solid var(--field-line);border-radius:8px;font-size:14px;font-family:inherit;color:var(--ink);background:var(--surface)}
 .filter-actions{display:flex;gap:8px}
 .selbar{display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;padding:10px 16px;font-size:13px;color:var(--quiet);border-bottom:1px solid var(--line)}
+h2.tiles{font-size:13px;font-weight:600;color:var(--quiet);margin:0 0 -12px}
 #sel-count{color:var(--accent-dark);font-weight:600}
 td.check,th.check{width:36px;padding-right:0}
 td.check input,th.check input{width:18px;height:18px;accent-color:var(--accent);cursor:pointer}
@@ -271,33 +272,68 @@ export function queuePage(ctx, flash, requested = readFilters(new URLSearchParam
   // Drill-through from Approvals: show exactly the lines in that deal's approval.
   const review = requested.review ? groupsInDates(ctx.groups || [], requested).find((g) => String(g.deal.dealsTagId) === requested.review) : null;
   const filters = review ? { ...requested, deal: review.deal.dealsTag, review: '' } : { ...requested, review: '' };
-  const exceptions = plan.lines.filter((l) => l.exception);
   const toStamp = plan.lines.filter((l) => lineState(l) === 'to_stamp');
-  const alloc = plan.lines.filter((l) => lineState(l) === 'split').length;
   const shown = filterLines(plan.lines, filters);
   const shownCents = shown.reduce((s, l) => s + l.amountCents, 0);
   const canStamp = ctx.write && !ctx.demo;
   const active = Object.values(filters).some(Boolean);
 
+  // A line can be ticked to approve it (you're its deal's approver and it isn't
+  // approved yet), to stamp it, or both. Its value carries what was seen, so a
+  // line that changes meanwhile isn't approved.
+  const groupOf = new Map((ctx.groups || []).flatMap((g) => g.lines.map((l) => [l.lineId, g])));
+  const approvable = (l) => { const g = groupOf.get(l.lineId); return Boolean(g?.canDecide && g.lineStatus.get(l.lineId) !== 'approved'); };
+  const stampable = (l) => canStamp && lineState(l) === 'to_stamp';
+  const whyNot = (l) => {
+    const g = groupOf.get(l.lineId);
+    if (!g) return l.exception ? 'Exception: fix it before approving' : 'Not billed back, so nothing to approve';
+    if (g.lineStatus.get(l.lineId) === 'approved') return 'Already approved';
+    return `Waiting on ${g.approver || 'an admin'} to approve`;
+  };
+  const canApprove = shown.some(approvable);
+  const canPick = canApprove || shown.some(stampable);
+
   const rows = shown
     .map((l) => {
       const st = lineState(l);
-      const box = st === 'to_stamp' && canStamp
-        ? `<input type="checkbox" name="line" value="${esc(l.lineId)}" form="stamp-form" class="pick" aria-label="Select line ${esc(l.lineId)}">`
-        : `<input type="checkbox" disabled aria-label="Line ${esc(l.lineId)} cannot be stamped">`;
+      const g = groupOf.get(l.lineId);
+      const appr = g?.lineStatus.get(l.lineId);
+      const name = `${esc(l.billNumber)}, ${esc(l.description)}, ${usd(l.amountCents)}`;
+      const box = approvable(l) || stampable(l)
+        ? `<input type="checkbox" name="line" value="${esc(l.lineId)}${g ? `:${esc(g.linePrints[l.lineId])}` : ''}" form="stamp-form" class="pick"${approvable(l) ? ` data-approve="${esc(l.amountCents)}"` : ''}${stampable(l) ? ' data-stamp' : ''} aria-label="Select ${name}">`
+        : `<input type="checkbox" disabled title="${esc(whyNot(l))}" aria-label="${name}: ${esc(whyNot(l))}">`;
       const docs = !l.time && l.billId ? ` <a class="small docs-link" data-src="${esc(srcKey(l))}" data-line="${esc(l.lineId)}" href="/review?src=${esc(srcKey(l))}" title="See the bill's documents beside its lines">${l.attachmentCount === 0 ? 'No backup' : 'Docs'}</a>` : '';
       return `<tr class="openable" data-src="${esc(srcKey(l))}" data-line="${esc(l.lineId)}"><td class="check">${box}</td><td>${sourceLink(l, Boolean(ctx.embed))}${docs}</td><td class="wrap">${esc(l.description)}</td><td class="wrap">${esc(l.dealsTag ?? '—')}</td>
-<td>${typePill(l.billingType)}</td><td>${customerCell(l)}</td><td>${pill(STATES[st], STATE_STYLE[st])}</td><td class="num">${usd(l.amountCents)}</td></tr>`;
+<td>${typePill(l.billingType)}</td><td>${customerCell(l)}</td><td>${pill(STATES[st], STATE_STYLE[st])}${appr && appr !== 'waiting' ? ` ${pill(...APPROVAL[appr])}` : ''}</td><td class="num">${usd(l.amountCents)}</td></tr>`;
     })
     .join('');
 
   const flashHtml = flash ? `<div class="banner ${flash.ok ? 'good' : 'bad'}">${esc(flash.text)}</div>` : '';
   const why = ctx.demo ? 'demo' : 'writing off';
+  const backFields = new URLSearchParams(Object.entries(requested).filter(([, v]) => v)).toString();
+  const approveButton = canApprove ? '<button class="btn" type="submit" formaction="/approvals/approve-lines" id="approve-selected">Approve selected</button>' : '';
   const stampButtons = canStamp
-    ? `<form id="stamp-form" method="post" action="/run-now" style="display:flex;gap:8px;flex-wrap:wrap">
+    ? `<form id="stamp-form" method="post" action="/run-now" style="display:flex;gap:8px;flex-wrap:wrap"><input type="hidden" name="back" value="${esc(backFields)}">${approveButton}
 <button class="btn" type="submit" name="scope" value="selected" id="stamp-selected">Stamp selected</button>
 <button class="btn" type="submit" name="scope" value="all"${toStamp.length ? '' : ' disabled'}>Stamp all ${toStamp.length}</button></form>`
-    : `<button class="btn" type="button" disabled title="${ctx.demo ? 'Demo mode' : 'Turn on REKINDLE_WRITE to stamp'}">Stamp (${why})</button>`;
+    : `${approveButton ? `<form id="stamp-form" method="post" action="/approvals/approve-lines"><input type="hidden" name="back" value="${esc(backFields)}">${approveButton}</form>` : ''}<button class="btn" type="button" disabled title="${ctx.demo ? 'Demo mode' : 'Turn on REKINDLE_WRITE to stamp'}">Stamp (${why})</button>`;
+
+  // The four tiles, for every line or (with filters on) only the lines shown.
+  // Each tile's link keeps the filters it was counted with.
+  const shownIds = new Set(shown.map((l) => l.lineId));
+  const tiles = (lines, customers, query = '') => {
+    const count = (state) => lines.filter((l) => lineState(l) === state).length;
+    const sum = (ls) => usd(ls.reduce((t, l) => t + l.amountCents, 0));
+    const link = (state) => { const p = new URLSearchParams(query); if (state) p.set('state', state); return esc(p.size ? `/?${p}` : '/'); };
+    const ex = lines.filter((l) => l.exception);
+    const cust = `<span>Billback customers</span><strong>${customers}</strong><span>after splits</span>`;
+    return `<div class="grid4">
+<a class="card kpi link" href="${link()}"><span>Pending lines</span><strong>${sum(lines)}</strong><span>${lines.length} line${lines.length === 1 ? '' : 's'}</span></a>
+<a class="card kpi link" href="${link('to_stamp')}"><span>To stamp</span><strong>${count('to_stamp')}</strong><span>of ${lines.length} line${lines.length === 1 ? '' : 's'} · ${count('split')} split at invoicing</span></a>
+${query ? `<div class="card kpi">${cust}</div>` : `<a class="card kpi link" href="/approvals">${cust}</a>`}
+<a class="card kpi link" href="${link('exception')}"><span>Exceptions</span><strong style="color:${ex.length ? 'var(--bad)' : 'var(--good)'}">${ex.length}</strong><span>${sum(ex)}</span></a>
+</div>`;
+  };
 
   const filterBar = `<form class="filters" method="get" action="/" role="search">
 <label class="filter grow"><span>Search</span><input type="search" name="q" value="${esc(filters.q)}" placeholder="Bill, description, deal"></label>
@@ -313,19 +349,16 @@ ${select('bill', 'Bill', filters.bill, uniq(plan.lines.map((l) => l.billNumber))
     active: 'queue', title: 'Billback Queue', ctx, scripts: ['/static/queue.js', '/static/docs.js'],
     body: `${flashHtml}${review ? reviewBanner(ctx, review, filters) : ''}<div class="head"><div><h1 class="title">Billback Queue</h1><p class="sub">Deal expenses waiting to be billed back.</p></div>
 <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">${stampButtons}<a class="btn primary" href="/approvals">Review for approval</a></div></div>
-<div class="grid4">
-<a class="card kpi link" href="/"><span>Pending lines</span><strong>${usd(plan.totals.pendingCents)}</strong><span>${plan.lines.length} lines</span></a>
-<a class="card kpi link" href="/?state=to_stamp"><span>To stamp</span><strong>${toStamp.length}</strong><span>of ${plan.lines.length} lines · ${alloc} split at invoicing</span></a>
-<a class="card kpi link" href="/approvals"><span>Billback customers</span><strong>${plan.customers.length}</strong><span>after splits</span></a>
-<a class="card kpi link" href="/?state=exception"><span>Exceptions</span><strong style="color:${exceptions.length ? 'var(--bad)' : 'var(--good)'}">${exceptions.length}</strong><span>${usd(plan.totals.exceptionCents)}</span></a>
-</div>
+${active ? '<h2 class="tiles">All lines</h2>' : ''}
+${tiles(plan.lines, plan.customers.length)}
+${active ? `<h2 class="tiles">Matching your filters</h2>\n${tiles(shown, customersFor(plan, (l) => shownIds.has(l.lineId)).length, backFields)}` : ''}
 <div class="card">${filterBar}
-<div class="selbar"><span>Showing <b>${shown.length}</b> of ${plan.lines.length} lines · ${usd(shownCents)}</span>${canStamp ? '<span id="sel-count" aria-live="polite"></span>' : ''}</div>
-<div class="scroll"><table><thead><tr><th class="check">${canStamp ? '<input type="checkbox" id="select-all" aria-label="Select all lines shown that can be stamped">' : ''}</th><th>Bill</th><th>Description</th><th>Deals tag</th><th>Billing type</th><th>Billback customer</th><th>Status</th><th class="num">Amount</th></tr></thead>
+<div class="selbar"><span>Showing <b>${shown.length}</b> of ${plan.lines.length} lines · ${usd(shownCents)}</span>${canPick ? '<span id="sel-count" aria-live="polite"></span>' : ''}</div>
+<div class="scroll"><table><thead><tr><th class="check">${canPick ? '<input type="checkbox" id="select-all" aria-label="Select all lines shown that can be approved or stamped">' : ''}</th><th>Bill</th><th>Description</th><th>Deals tag</th><th>Billing type</th><th>Billback customer</th><th>Status</th><th class="num">Amount</th></tr></thead>
 <tbody>${rows || `<tr><td colspan="8" class="muted">${active ? 'No lines match these filters.' : 'No pending lines.'}</td></tr>`}</tbody>
 <tfoot><tr><td></td><td colspan="6">${active ? 'Total shown' : 'Total'}</td><td class="num">${usd(shownCents)}</td></tr></tfoot></table></div></div>
 ${docsPopup(ctx, shown)}
-<p class="sub">Click a line to see its bill's documents beside its lines. Only lines marked To stamp can be selected. Rekindle only fills a blank Billing Type or a missing Billback Customer tag; anything AP set by hand stays as entered.</p>`,
+<p class="sub">Click a line to see its bill's documents beside its lines. Tick lines to approve just those (if you're the deal's approver) or to stamp the ones marked To stamp; point at a greyed-out box to see why it can't be ticked. Rekindle only fills a blank Billing Type or a missing Billback Customer tag; anything AP set by hand stays as entered.</p>`,
   });
 }
 

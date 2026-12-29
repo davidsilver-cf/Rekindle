@@ -79,6 +79,12 @@ export function groupsInDates(groups, f) {
   return groups.map((g) => withLines(g, g.lines.filter((l) => inBillDates(l, f)))).filter((g) => g.lines.length);
 }
 
+// The deal cut down to the lines someone ticked. picks: Map of line ID (text)
+// -> the print they saw. Lines since changed, approved or gone are left out.
+export function groupForPicks(g, picks) {
+  return withLines(g, g.openLines.filter((l) => picks.get(String(l.lineId)) === g.linePrints[l.lineId]));
+}
+
 export const approvedLineIds = (groups) => new Set((groups || []).flatMap((g) => g.lines.filter((l) => g.lineStatus.get(l.lineId) === 'approved').map((l) => l.lineId)));
 
 // The deal's approver decides; with no approver set, an admin can.

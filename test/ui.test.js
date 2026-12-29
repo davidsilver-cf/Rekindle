@@ -166,3 +166,18 @@ test('Deals: an approval from the database (a Date) shows its date, not Invalid 
   assert.match(page, /Dec 2/);
   assert.doesNotMatch(page, /Invalid Date|NaN/);
 });
+
+test('queue tiles: totals always, plus a second row for the filtered lines', () => {
+  const tiles = (qs) => [...queuePage(ctx(), null, readFilters(new URLSearchParams(qs))).matchAll(/<div class="grid4">[\s\S]*?\n<\/div>/g)].map((m) => [...m[0].matchAll(/<strong[^>]*>([^<]*)</g)].map((x) => x[1]));
+  const [total, ...none] = tiles('');
+  assert.equal(none.length, 0);
+  const [same, filtered] = tiles('deal=Fund II');
+  assert.deepEqual(same, total);
+  const plan = planBills(bills, config);
+  const line = plan.lines.find((l) => l.dealsTag === 'Fund II');
+  assert.equal(filtered[0], (line.amountCents / 100).toLocaleString('en-US', { style: 'currency', currency: 'USD' }));
+  assert.deepEqual(filtered.slice(1), ['0', String(line.billTo.length), '0']);
+  assert.deepEqual(tiles('q=nothing-matches')[1], ['$0.00', '0', '0', '0']);
+  // Tile links keep the filters.
+  assert.match(queuePage(ctx(), null, readFilters(new URLSearchParams('deal=Fund II'))), /href="\/\?deal=Fund\+II&amp;state=to_stamp"/);
+});

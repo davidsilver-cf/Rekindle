@@ -42,7 +42,7 @@ import { connectionLoaded, connection, saveConnection, clearConnection, loadConn
 import { getStore, StoreError, ShareTakenError } from './store.js';
 
 const campfireApi = { createInvoice, uploadFile, getBill, updateBill, getInvoice, updateInvoice, createJournalEntry, entityInvoiceMessage, entityLogo, fetchLogo };
-import { dealGroups, withStatus, canDecide, customerReady, groupsInDates, inBillDates, approvedLineIds } from './approvals.js';
+import { dealGroups, withStatus, groupForPicks, canDecide, customerReady, groupsInDates, inBillDates, approvedLineIds } from './approvals.js';
 import { startInvoice, advanceRun, prepareInvoice, retagRun, paymentInfoFor, logoFor, rebuildPdf, todayET, productId } from './invoicing.js';
 import { buildInvoicePdf, invoiceFilename } from './invoice-pdf.js';
 
@@ -294,6 +294,16 @@ async function screenContext(user) {
   };
 }
 
+// Record one decision on a deal's open lines, and log it.
+async function saveDecision(store, user, g, decision, note, detail = {}) {
+  const lineIds = g.openLines.map((l) => l.lineId);
+  await store.recordDecision({
+    dealsTagId: g.deal.dealsTagId, fingerprint: g.openPrint, decision, actorEmail: user.email,
+    note, amountCents: g.openCents, lineIds, linePrints: Object.fromEntries(lineIds.map((id) => [id, g.linePrints[id]])),
+  });
+  await store.audit(user.email, decision, { deal: g.deal.dealsTag, amountCents: g.openCents, lines: lineIds, ...detail });
+}
+
 const n = (s, k) => Number(s.get(k)) || 0;
 // Where a form may send you back to: only a Rekindle panel path.
 const backTo = (form, fallback) => (/^\/campfire\/panel\/(bill|invoice)\/\d+$/.test(form.get('back') || '') ? form.get('back') : fallback);
@@ -327,6 +337,12 @@ const SCREENS = {
       };
     } else if (s.has('nothing')) {
       flash = { ok: false, text: 'Nothing selected to stamp.' };
+    } else if (s.has('approved')) {
+      const [done, skipped] = [n(s, 'approved'), n(s, 'skipped')];
+      flash = { ok: done > 0 && !skipped, text: !done && !skipped ? 'Nothing selected to approve.' : [
+        done ? `Approved ${done} line${done === 1 ? '' : 's'} · $${(n(s, 'cents') / 100).toLocaleString('en-US', { minimumFractionDigits: 2 })}.` : '',
+        skipped ? `${skipped} line${skipped === 1 ? '' : 's'} not approved: already approved, changed while you were looking, or not yours to approve.` : '',
+      ].filter(Boolean).join(' ') };
     }
     return queuePage(ctx, flash, readFilters(s));
   },
@@ -1675,12 +1691,7 @@ async function handle(req, res) {
       if (!g) return 'changed';
       if (!g.canDecide) return 'denied';
       if (!g.openLines.length || g.openPrint !== print) return 'changed';
-      const lineIds = g.openLines.map((l) => l.lineId);
-      await store.recordDecision({
-        dealsTagId: g.deal.dealsTagId, fingerprint: g.openPrint, decision, actorEmail: user.email,
-        note, amountCents: g.openCents, lineIds, linePrints: Object.fromEntries(lineIds.map((id) => [id, g.linePrints[id]])),
-      });
-      await store.audit(user.email, decision, { deal: g.deal.dealsTag, amountCents: g.openCents, lines: lineIds, ...(from || to ? { billDates: { from, to } } : {}) });
+      await saveDecision(store, user, g, decision, note, from || to ? { billDates: { from, to } } : {});
       return decision;
     };
     if (!all) return back(await decide(form.get('deal'), form.get('fingerprint'), (form.get('note') || '').trim().slice(0, 500)));
@@ -1693,13 +1704,34 @@ async function handle(req, res) {
     return back(`approved_all&n=${done}&skipped=${skipped}`);
   }
 
+  // Approve only the lines ticked on the Billback Queue, each under its own
+  // deal's approver. Anything that can't be approved is skipped and counted.
+  if (req.method === 'POST' && url.pathname === '/approvals/approve-lines') {
+    if (!user) return redirect(res, '/login');
+    const form = new URLSearchParams(await readBody(req));
+    const picks = new Map(form.getAll('line').map((v) => v.split(':')));
+    const { groups } = await screenContext(user);
+    const store = await getStore();
+    let done = 0;
+    let cents = 0;
+    for (const g of groups.filter((x) => x.canDecide).map((x) => groupForPicks(x, picks))) {
+      if (!g.openLines.length) continue;
+      await saveDecision(store, user, g, 'approved', '', { selected: true });
+      done += g.openLines.length;
+      cents += g.openCents;
+    }
+    const q = new URLSearchParams(Object.entries(readFilters(new URLSearchParams(form.get('back') || ''))).filter(([, v]) => v));
+    for (const [k, v] of Object.entries({ approved: done, cents, skipped: picks.size - done })) q.set(k, v);
+    return redirect(res, `/?${q}`);
+  }
+
   if (req.method === 'POST' && url.pathname === '/run-now') {
     if (!user) return redirect(res, '/login');
     if (demoMode() || !writeEnabled()) return redirect(res, '/');
     const form = new URLSearchParams(await readBody(req));
     let lineIds = null; // null = every line that needs stamping
     if (form.get('scope') !== 'all') {
-      lineIds = new Set(form.getAll('line').map(Number).filter(Number.isInteger));
+      lineIds = new Set(form.getAll('line').map((v) => Number(v.split(':')[0])).filter(Number.isInteger));
       if (!lineIds.size) return redirect(res, '/?nothing=1');
     }
     const { results } = await processBills(await loadBills(), { lineIds });
