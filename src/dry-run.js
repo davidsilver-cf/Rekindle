@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Usage:
-//   node src/dry-run.js                     live: open bills from Campfire
+//   node src/dry-run.js                     live: bills from Campfire, paid or not
 //   node src/dry-run.js --bill ABC_261106   live: one bill (search by number)
 //   node src/dry-run.js --fixture test/fixtures/ABC_261106.json   offline
 //   add --json for machine-readable output

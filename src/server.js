@@ -9,7 +9,7 @@
 // Machine endpoints:
 //   GET  /health                          is it up, and is writing on?
 //   GET  /dry-run?token=…[&bill=NUMBER]   text report
-//   POST /run?token=…                     process all open bills (backfill)
+//   POST /run?token=…                     process all bills with lines to bill back, paid or not (backfill)
 //   POST /webhooks/campfire               Bill.created / Bill.updated from Campfire
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
