@@ -102,6 +102,9 @@ tfoot td{font-weight:700;border-bottom:none}
 .filter-actions{display:flex;gap:8px}
 .selbar{display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;padding:10px 16px;font-size:13px;color:var(--quiet);border-bottom:1px solid var(--line)}
 h2.tiles{font-size:13px;font-weight:600;color:var(--quiet);margin:0 0 -12px}
+h2.tiles.filtered{color:var(--accent-dark)}
+.grid4.filtered .kpi{background:var(--accent-tint);border-color:var(--accent)}
+.grid4.filtered .kpi>span{color:var(--ink)}
 #sel-count{color:var(--accent-dark);font-weight:600}
 td.check,th.check{width:36px;padding-right:0}
 td.check input,th.check input{width:18px;height:18px;accent-color:var(--accent);cursor:pointer}
@@ -327,7 +330,7 @@ export function queuePage(ctx, flash, requested = readFilters(new URLSearchParam
     const link = (state) => { const p = new URLSearchParams(query); if (state) p.set('state', state); return esc(p.size ? `/?${p}` : '/'); };
     const ex = lines.filter((l) => l.exception);
     const cust = `<span>Billback customers</span><strong>${customers}</strong><span>after splits</span>`;
-    return `<div class="grid4">
+    return `<div class="grid4${query ? ' filtered' : ''}">
 <a class="card kpi link" href="${link()}"><span>Pending lines</span><strong>${sum(lines)}</strong><span>${lines.length} line${lines.length === 1 ? '' : 's'}</span></a>
 <a class="card kpi link" href="${link('to_stamp')}"><span>To stamp</span><strong>${count('to_stamp')}</strong><span>of ${lines.length} line${lines.length === 1 ? '' : 's'} · ${count('split')} split at invoicing</span></a>
 ${query ? `<div class="card kpi">${cust}</div>` : `<a class="card kpi link" href="/approvals">${cust}</a>`}
@@ -351,7 +354,7 @@ ${select('bill', 'Bill', filters.bill, uniq(plan.lines.map((l) => l.billNumber))
 <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">${stampButtons}<a class="btn primary" href="/approvals">Review for approval</a></div></div>
 ${active ? '<h2 class="tiles">All lines</h2>' : ''}
 ${tiles(plan.lines, plan.customers.length)}
-${active ? `<h2 class="tiles">Matching your filters</h2>\n${tiles(shown, customersFor(plan, (l) => shownIds.has(l.lineId)).length, backFields)}` : ''}
+${active ? `<h2 class="tiles filtered">Matching your filters</h2>\n${tiles(shown, customersFor(plan, (l) => shownIds.has(l.lineId)).length, backFields)}` : ''}
 <div class="card">${filterBar}
 <div class="selbar"><span>Showing <b>${shown.length}</b> of ${plan.lines.length} lines · ${usd(shownCents)}</span>${canPick ? '<span id="sel-count" aria-live="polite"></span>' : ''}</div>
 <div class="scroll"><table><thead><tr><th class="check">${canPick ? '<input type="checkbox" id="select-all" aria-label="Select all lines shown that can be approved or stamped">' : ''}</th><th>Bill</th><th>Description</th><th>Deals tag</th><th>Billing type</th><th>Billback customer</th><th>Status</th><th class="num">Amount</th></tr></thead>
