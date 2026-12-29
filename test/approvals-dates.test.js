@@ -136,3 +136,51 @@ test('the queue approves only the ticked lines, under each deal\'s approver', as
   // The invoice takes the approved line only.
   assert.match(await page('/invoices?from=2026-12-05&to=2026-12-05'), /Approved lines ready/);
 });
+
+test('Approvals sends back only the ticked lines, with the note on each', async () => {
+  const b = copy(4, 'DAY-FOUR', '2026-12-06', 12000000);
+  for (const add of [77, 78]) b.lines.push({ ...structuredClone(b.lines[2]), id: b.lines[2].id + add });
+  bills.push(b);
+  const D4 = { from: '2026-12-06', to: '2026-12-06' };
+  const url = `/approvals?${new URLSearchParams(D4)}`;
+  const deal = '1027964'; // Fund I: three lines
+  const picks = (html) => [...html.matchAll(new RegExp(`name="line" value="([^"]+)" form="decide-${deal}"`, 'g'))].map((m) => m[1]);
+  const print = (html) => html.match(new RegExp(`name="deal" value="${deal}"><input type="hidden" name="fingerprint" value="([^"]+)"`))[1];
+  const decide = (lines, decision, extra = {}, email) => post('/approvals/decide', [['deal', deal], ['decision', decision], ...Object.entries({ ...D4, ...extra }), ...lines.map((l) => ['line', l])], email);
+  const row = (html, line) => html.match(new RegExp(`<tr>(?:(?!</tr>)[\\s\\S])*value="${line}"[\\s\\S]*?</tr>`))[0];
+  const first = await page(url);
+  const [one, two, three] = picks(first);
+  assert.ok(three && picks(first).length === 3);
+  const fullPrint = print(first);
+
+  // Someone else can't, and a line that changed since is skipped.
+  const pat = await (await fetch(base + url, { headers: { cookie: cookie('pat@campfire.ai') } })).text();
+  assert.equal(picks(pat).length, 0);
+  assert.match(await decide([one], 'sent_back', {}, 'pat@campfire.ai'), /result=denied/);
+  assert.match(await decide([`${one.split(':')[0]}:0000000000000000`], 'sent_back'), /n=0&cents=0&skipped=1/);
+
+  const to = await decide([one, two], 'sent_back', { note: 'Wrong <deal>' });
+  assert.match(to, /decision=sent_back&n=2&cents=\d+&skipped=0&noted=1/);
+  const after = await page(to);
+  assert.match(after, /Sent back 2 lines · \$[\d,.]+, with your note on each/);
+  assert.match(after, /2 of 3 sent back/);
+  for (const l of [one, two]) assert.match(row(after, l), /Sent back[\s\S]*“Wrong &lt;deal&gt;”/);
+  assert.match(row(after, three), /Waiting/);
+  assert.doesNotMatch(row(after, three), /Wrong/);
+  // AP sees the note on the queue, on each line.
+  assert.equal((await page(`/?${new URLSearchParams({ ...D4, deal: 'Fund I' })}`)).match(/“Wrong &lt;deal&gt;”/g).length, 2);
+
+  // Approving the rest of the deal leaves the sent-back lines alone, even from a stale page.
+  assert.match(await decide([], 'approved', { fingerprint: fullPrint }), /result=changed/);
+  await post('/approvals/approve-all', [...items(after).map((i) => ['item', i]), ...Object.entries(D4)]);
+  const rest = await page(url);
+  assert.deepEqual(picks(rest), [one, two]);
+  assert.equal(rest.match(/“Wrong &lt;deal&gt;”/g).length >= 2, true);
+  assert.ok(!items(rest).some((i) => i.startsWith(`${deal}:`)), 'Approve all skips a deal with only sent-back lines');
+  assert.match(await post('/approvals/approve-all', { item: `${deal}:${print(rest)}`, ...D4 }), /n=0&skipped=1/);
+
+  // Each can then be approved by ticking it; a changed amount puts it back to waiting.
+  assert.match(await decide([one], 'approved'), /decision=approved&n=1&/);
+  b.lines.find((l) => String(l.id) === two.split(':')[0]).amount = '12.00';
+  assert.doesNotMatch(await page(url), /“Wrong/);
+});

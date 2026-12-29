@@ -24,11 +24,11 @@ Every reimbursable expense moves through four stages, and its **Billback Status*
 
 ![Every line is stamped, allocated and approved, then invoiced](images/billback-flow.png)
 
-A deal sent back goes to AP to fix the bill, then returns for approval; Expense lines leave the flow at allocation.
+A line sent back goes to AP to fix the bill, then returns for approval; Expense lines leave the flow at allocation.
 
 1. **Stamp.** A bill line on 13190 with status Pending is read from its **Deals** tag. Rekindle fills a blank **Billing Type** and adds the **Billback Customer** tag from the deal's setup. Anything AP set by hand is left as entered. Stamping runs on every bill save (webhook) or from the Billback Queue.
 2. **Allocate.** Deal and Fund lines go 100% to one billback customer. Allocation lines split across the deal's owners by their percentages on the bill date. Amounts are worked in cents and any leftover cent goes to the largest share, so a split always adds back to the line. Expense lines are not billed back.
-3. **Approve.** Each deal has one approver, who approves or sends back that deal's open lines: all of them, or only those in a range of bill dates. To approve just some lines, the approver ticks them on the Billback Queue. Approval is kept line by line. If a line's amount or split changes after approval, that line shows Changed since approval and needs approving again; a new line waits on its own without undoing the rest. Only approved lines are invoiced; the rest wait.
+3. **Approve.** Each deal has one approver, who approves or sends back that deal's open lines: all of them, or only those in a range of bill dates. To approve or send back just some lines, the approver ticks them under **Choose lines** on Approvals; a note is kept on each line ticked. A line sent back isn't approved with the rest of its deal: the approver ticks it once it's fixed, or it goes back to waiting when its amount or split changes. Lines can also be approved from the Billback Queue. Approval is kept line by line. If a line's amount or split changes after approval, that line shows Changed since approval and needs approving again; a new line waits on its own without undoing the rest. Only approved lines are invoiced; the rest wait.
 4. **Invoice.** An admin creates each billback customer's invoice from its **approved** lines: all of them, or only the ones they pick. Approved lines left off stay approved for a later invoice. Lines not yet approved are shown as pending and stay for a later invoice. Rekindle creates the invoice in Campfire, attaches the PDF, copies department and tags onto each invoice line, and marks the source lines Billed.
 
 | Billing type | Who is invoiced | Typical use |
