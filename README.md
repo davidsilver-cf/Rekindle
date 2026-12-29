@@ -24,7 +24,7 @@ Automated billback for Campfire: unbilled expenses → allocation → invoicing.
 
 ## The screens
 
-Sign in at the service's address with `REKINDLE_ADMIN_TOKEN`. Without `CAMPFIRE_API_KEY` (or with `REKINDLE_DEMO=true`) the screens show the ABC_261106 test bill from the repo, marked **Demo data**; with a key they read open bills live from Campfire.
+Sign in at the service's address with `REKINDLE_ADMIN_TOKEN`. Without `CAMPFIRE_API_KEY` (or with `REKINDLE_DEMO=true`) the screens show the ABC_261106 test bill from the repo, marked **Demo data**; with a key they read bills live from Campfire.
 
 | Screen | Shows | Works today |
 |---|---|---|
@@ -58,7 +58,7 @@ npm test                    # engine tests
 npm run dry-run:fixture     # offline, against test/fixtures/ABC_261106.json
 
 export CAMPFIRE_API_KEY=... # from Campfire Settings → API Keys; never commit it
-npm run dry-run             # live: all open bills
+npm run dry-run             # live: all bills, paid or not
 npm run dry-run -- --bill ABC_261106
 ```
 
@@ -71,13 +71,13 @@ The API key is only ever read from the `CAMPFIRE_API_KEY` environment variable (
 3. Open `https://<your-service>.onrender.com/health`. It should show `"write": false`.
 4. Open `https://<your-service>.onrender.com/dry-run?token=<REKINDLE_ADMIN_TOKEN>&bill=ABC_261106`. The token is under the service's **Environment** tab.
 5. In Campfire: **Settings → Developer → Webhooks → New Webhook**, URL `https://<your-service>.onrender.com/webhooks/campfire`, topics `Bill.created` and `Bill.updated`. Copy the signing token it shows into `CAMPFIRE_WEBHOOK_SECRET` on Render.
-6. When the dry run looks right, set `REKINDLE_WRITE=true`. Rekindle then stamps lines as bills are created or edited. `POST /run?token=…` stamps all open bills at once.
+6. When the dry run looks right, set `REKINDLE_WRITE=true`. Rekindle then stamps lines as bills are created or edited. `POST /run?token=…` stamps every bill with lines to bill back at once, paid or not.
 
 | Endpoint | What it does |
 |---|---|
 | `GET /health` | Up? Writing on? |
 | `GET /dry-run?token=…[&bill=…]` | The dry-run report, live from Campfire |
-| `POST /run?token=…` | Process every open bill (writes only if `REKINDLE_WRITE=true`) |
+| `POST /run?token=…` | Process every bill with lines to bill back, paid or not (writes only if `REKINDLE_WRITE=true`) |
 | `POST /webhooks/campfire` | Campfire bill events; signature-checked |
 
 Rekindle's own write fires a `Bill.updated` event; the second pass finds nothing left to stamp, so it doesn't loop. The free Render plan sleeps when idle, so the first webhook after a quiet spell can take up to a minute.

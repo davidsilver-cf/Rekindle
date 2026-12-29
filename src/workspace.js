@@ -71,7 +71,7 @@ export function setupCheck(config, { env = process.env } = {}) {
 
 // Fill settings by name from what's in Campfire. lookups:
 //   tagGroups [{ id, name }], tagsIn(groupId) → [{ id, name }],
-//   accounts [{ id, number, name, label }], entities [id] (from open bills).
+//   accounts [{ id, number, name, label }], entities [id] (from bills).
 // Returns { values, labels, found, notFound } for the fields it could look for.
 export async function findInCampfire(config, { tagGroups = [], tagsIn = async () => [], accounts = [], entities = [] }) {
   const values = {};
@@ -107,7 +107,7 @@ export async function findInCampfire(config, { tagGroups = [], tagsIn = async ()
   if (r.length === 1) acct(rec, r[0]); else notFound.push(r.length > 1 ? 'time recovery account (more than one account named "…Recover…"; pick it below)' : 'time recovery account (none named "…Recover…" yet)');
   const ent = FIELDS.find((x) => x.path === 'time.entityId');
   const es = [...new Set(entities.filter((e) => e != null).map(Number))];
-  if (es.length === 1) hit(ent, es[0], `Entity ${es[0]}`); else if (es.length > 1) notFound.push('entity for time (open bills come from more than one; enter it below)');
+  if (es.length === 1) hit(ent, es[0], `Entity ${es[0]}`); else if (es.length > 1) notFound.push('entity for time (bills come from more than one; enter it below)');
   return { values, labels, found, notFound };
 }
 

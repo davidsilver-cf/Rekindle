@@ -122,9 +122,24 @@ async function request(path, params = {}, { method = 'GET', body } = {}) {
   throw new Error(`Campfire kept rate-limiting ${url.pathname}`);
 }
 
-// List open bills, paging with limit/offset. Handles either a plain array
-// or a { results: [...] } envelope.
-export async function listBills({ status = 'open', startDate, endDate, entity, q } = {}) {
+// Every bill whose lines may still need billing back, paid or not: paying the
+// vendor doesn't bill the cost back, so only the line's Billback Status takes
+// it off the queue. Campfire filters by one status per request, so ask for each
+// and count a bill once. Asking by status (rather than for everything) keeps
+// voided bills, and any still waiting for approval, out of the list.
+export const BILL_STATUSES = ['open', 'past_due', 'partially_paid', 'payment_pending', 'payment_not_found', 'paid'];
+const isVoided = (b) => b.is_deleted || b.voided_date || [b.status, b.payment_status].includes('voided');
+
+export async function listBills({ startDate, endDate, entity, q } = {}) {
+  const pages = await Promise.all(BILL_STATUSES.map((status) => billsWithStatus({ status, startDate, endDate, entity, q })));
+  const byId = new Map();
+  for (const b of pages.flat()) if (!isVoided(b)) byId.set(b.id, b);
+  return [...byId.values()].sort((a, b) => String(b.bill_date || '').localeCompare(String(a.bill_date || '')) || b.id - a.id);
+}
+
+// One status, paging with limit/offset. Handles either a plain array or a
+// { results: [...] } envelope.
+async function billsWithStatus({ status, startDate, endDate, entity, q }) {
   const limit = 200;
   const all = [];
   for (let offset = 0; offset < 50_000; offset += limit) {
