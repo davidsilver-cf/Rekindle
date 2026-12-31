@@ -7,7 +7,7 @@ import { esc, layout, pill, typePill, customerCell, usd, readFilters, filterLine
 const KIND_LABEL = { bill: 'Bill', journal_entry: 'JE', time: 'Time' };
 
 // The record a line came from: "bill:ID", or for time its journal entry.
-export const srcKey = (l) => (l.time ? (l.time.jeId ? `journal_entry:${l.time.jeId}` : `time:${l.time.entryId}`) : `bill:${l.billId}`);
+export const srcKey = (l) => (l.time ? (l.time.jeId ? `journal_entry:${l.time.jeId}` : `time:${l.time.entryId}`) : l.journal ? `journal_entry:${l.journal.jeId}` : `bill:${l.billId}`);
 
 // One group per source record, in queue order.
 export function sourceGroups(lines) {

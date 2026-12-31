@@ -95,6 +95,8 @@ ON CONFLICT (category_tag_id) DO UPDATE SET category_name = EXCLUDED.category_na
   reclassItems: 'SELECT line_id, bill_id, cents FROM reclass_items WHERE run_id = $1 ORDER BY id',
   reclassedLines: 'SELECT line_id FROM reclass_items',
   reclassForLines: `SELECT i.line_id, r.id AS run_id, r.je_number, r.campfire_je_id, r.status FROM reclass_items i JOIN reclass_runs r ON r.id = i.run_id WHERE i.line_id = ANY($1::bigint[])`,
+  recordedLines: 'SELECT line_id, bill_id FROM invoice_items WHERE bill_id > $1 UNION SELECT line_id, bill_id FROM reclass_items WHERE bill_id > $1',
+  ownEntries: 'SELECT campfire_je_id FROM time_runs WHERE campfire_je_id IS NOT NULL UNION SELECT campfire_je_id FROM reclass_runs WHERE campfire_je_id IS NOT NULL',
   releaseReclassItems: 'DELETE FROM reclass_items WHERE run_id = $1',
   addAdmin: 'INSERT INTO rekindle_admins (email, added_by) VALUES ($1, $2) ON CONFLICT (email) DO NOTHING',
   removeAdmin: 'DELETE FROM rekindle_admins WHERE email = $1',
@@ -341,6 +343,9 @@ export function memoryStore() {
       const want = new Set(lineIds);
       return items.filter((i) => want.has(i.line_id)).map((i) => ({ line_id: i.line_id, customer_tag_id: i.customer_tag_id }));
     },
+    // Journal lines already on an invoice or reclass, and the entries Rekindle posted (journals.js).
+    async recordedLines(aboveBillId) { return [...items, ...reclassItems].filter((i) => i.bill_id > aboveBillId).map((i) => ({ line_id: i.line_id, bill_id: i.bill_id })); },
+    async ownEntries() { return new Set([...timeRuns, ...reclassRuns].map((r) => Number(r.campfire_je_id)).filter(Boolean)); },
     async runByInvoice(campfireId) {
       const r = runs.slice().reverse().find((x) => Number(x.campfire_invoice_id) === Number(campfireId));
       return r ? { ...r } : null;
@@ -702,6 +707,8 @@ export async function postgresStore(connectionString) {
       const { rows } = await q(SQL.itemsForLines, [lineIds]);
       return rows.map((r) => ({ line_id: Number(r.line_id), customer_tag_id: Number(r.customer_tag_id) }));
     },
+    async recordedLines(aboveBillId) { return (await q(SQL.recordedLines, [aboveBillId])).rows.map((r) => ({ line_id: Number(r.line_id), bill_id: Number(r.bill_id) })); },
+    async ownEntries() { return new Set((await q(SQL.ownEntries)).rows.map((r) => Number(r.campfire_je_id))); },
     async runByInvoice(campfireId) {
       const { rows } = await q(SQL.runByInvoice, [campfireId]);
       return rows[0] ? this.getRun(Number(rows[0].id)) : null;

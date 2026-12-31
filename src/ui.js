@@ -137,6 +137,7 @@ const CF_PATHS = { invoice: '/v2/accounting/invoices/', je: '/v2/accounting/jour
 // The source of an unbilled line: its bill, or for time its journal entry.
 export function sourceLink(l, embedded = false) {
   if (l.time) return `${l.time.jeId ? cfLink('je', l.time.jeId, l.billNumber, embedded) : esc(l.billNumber)}`;
+  if (l.journal) return `${cfLink('je', l.journal.jeId, l.billNumber, embedded)}${l.journal.card ? ' <span class="small muted">Card</span>' : ''}`;
   return l.billId ? cfLink('bill', l.billId, l.billNumber, embedded) : esc(l.billNumber);
 }
 export function cfLink(kind, id, text, embedded = false) {
@@ -352,7 +353,7 @@ ${select('bill', 'Bill', filters.bill, uniq(plan.lines.map((l) => l.billNumber))
 
   return layout({
     active: 'queue', title: 'Billback Queue', ctx, scripts: ['/static/queue.js', '/static/docs.js'],
-    body: `${flashHtml}${review ? reviewBanner(ctx, review, filters) : ''}<div class="head"><div><h1 class="title">Billback Queue</h1><p class="sub">Deal expenses waiting to be billed back.</p></div>
+    body: `${ctx.journalError ? `<div class="banner bad">Card charges couldn't be read from Campfire, so they aren't shown: ${esc(ctx.journalError)}</div>` : ''}${flashHtml}${review ? reviewBanner(ctx, review, filters) : ''}<div class="head"><div><h1 class="title">Billback Queue</h1><p class="sub">Deal expenses waiting to be billed back.</p></div>
 <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">${stampButtons}<a class="btn primary" href="/approvals">Review for approval</a></div></div>
 ${active ? '<h2 class="tiles">All lines</h2>' : ''}
 ${tiles(plan.lines, plan.customers.length)}

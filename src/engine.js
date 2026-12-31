@@ -182,6 +182,16 @@ export function planBills(bills, config, { invoiced = new Set(), reclassed = new
       // A posted time entry (see time.js) lives in Rekindle, not on a Campfire
       // bill: nothing to stamp, and it carries its hours and journal entry.
       if (bill.rekindleTime) { p.stamps = []; p.time = bill.time; }
+      // A card charge or other journal entry (see journals.js): journal lines
+      // have no Billing Type field, so only tags are stamped.
+      if (bill.rekindleJournal) {
+        p.journal = bill.rekindleJournal;
+        p.stamps = p.stamps.filter((s) => s.field !== config.billingTypeField);
+        if (line.hold) Object.assign(p, { exception: line.hold, stamps: [], billTo: [], reclassCents: 0, wholeExpense: false });
+        else if (line.untagged && !p.stamps.some((s) => s.field === 'billbackStatusTag')) {
+          p.stamps.push({ field: 'billbackStatusTag', value: 'Pending', tagId: config.billbackStatusTags.Pending, replace: Object.values(config.billbackStatusTags) });
+        }
+      }
       lines.push(p);
     }
   }

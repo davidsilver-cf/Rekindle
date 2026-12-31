@@ -41,7 +41,7 @@ export function attachmentsOf(record) {
 
 const lineAccount = (l) => String(l?.account_number ?? l?.account?.number ?? l?.account_detail?.number ?? '');
 export function isBillback(record, unbilledAccountNumber) {
-  return (record?.lines || []).some((l) => lineAccount(l) === String(unbilledAccountNumber));
+  return (record?.lines || record?.transactions || []).some((l) => lineAccount(l) === String(unbilledAccountNumber));
 }
 
 // What a file really is, from its first bytes. Only these are shown inline;

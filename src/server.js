@@ -10,12 +10,12 @@
 //   GET  /health                          is it up, and is writing on?
 //   GET  /dry-run?token=…[&bill=NUMBER]   text report
 //   POST /run?token=…                     process all bills with lines to bill back, paid or not (backfill)
-//   POST /webhooks/campfire               Bill.created / Bill.updated from Campfire
+//   POST /webhooks/campfire               Bill and JournalEntry created / updated from Campfire
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { timingSafeEqual } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
-import { listBills, getBill, updateBill, createInvoice, uploadFile, getInvoice, updateInvoice, createJournalEntry, listExpenseAccounts, listTags, createTag, createCustomer, customerTerms, findCustomerByName, entityInvoiceMessage, listInvoices, entityLogo, fetchLogo, renameTag, retireTag, tagUsage } from './campfire.js';
+import { listJournalLines, listBills, getBill, updateBill, createInvoice, uploadFile, getInvoice, updateInvoice, createJournalEntry, listExpenseAccounts, listTags, createTag, createCustomer, customerTerms, findCustomerByName, entityInvoiceMessage, listInvoices, entityLogo, fetchLogo, renameTag, retireTag, tagUsage } from './campfire.js';
 import { dashboardData } from './dashboard.js';
 import { dashboardPage, dashboardCsv } from './dashboard-ui.js';
 import { validateNewDeal, createDeal, ensureCompany, ensureDealTag } from './newdeal.js';
@@ -23,6 +23,7 @@ import { waitingLines, prepareReclass, startReclass, advanceReclass, todayISO, m
 import { processBills } from './process.js';
 import { planBills, planLine, customersFor } from './engine.js';
 import { formatPlan } from './report.js';
+import { journalBills, linesOfEntry, JOURNAL_BASE } from './journals.js';
 import { verifySignature } from './webhook.js';
 import { loadConfig, writeEnabled, demoMode } from './config.js';
 import { validateSetup, validateOwners } from './setup.js';
@@ -60,12 +61,34 @@ const STATIC = {
   '/favicon.ico': { file: '../public/favicon.svg', type: 'image/svg+xml' },
 };
 const BILL_TOPICS = new Set(['Bill.created', 'Bill.updated']);
+const JOURNAL_TOPICS = new Set(['JournalEntry.created', 'JournalEntry.updated']);
 const OAUTH_COOKIE = 'rekindle_oauth';
 const CF_COOKIE = 'rekindle_cf';
 const EMAIL_RE = /^[^\s@<>"']+@[^\s@<>"']+\.[^\s@<>"']+$/;
 
 
-async function loadBills(q) {
+// Card charges and other journal entries on 13190, as bills (see journals.js).
+async function toJournalBills(lines, config) {
+  const store = await getStore();
+  const [ownEntries, rows] = await Promise.all([store.ownEntries(), store.recordedLines(JOURNAL_BASE)]);
+  const recorded = new Map();
+  for (const r of rows) recorded.set(r.bill_id, [...(recorded.get(r.bill_id) || []), r.line_id]);
+  return journalBills(lines, config, { ownEntries, recorded });
+}
+// If Campfire won't list them, the bills still load and the queue says so.
+async function loadJournalBills(config, notes) {
+  const account = timeSettings(config).unbilledAccountId;
+  if (!account) { notes.journalError = "13190's Campfire ID isn't set (Settings → Workspace setup)."; return []; }
+  let lines;
+  try { lines = await listJournalLines(account); } catch (err) {
+    console.log(JSON.stringify({ event: 'journal_lines_failed', error: err.message }));
+    notes.journalError = err.message;
+    return [];
+  }
+  return toJournalBills(lines, config);
+}
+
+async function loadBills(q, notes = {}) {
   const bills = demoMode()
     ? JSON.parse(await readFile(new URL('../test/fixtures/ABC_261106.json', import.meta.url), 'utf8'))
     : await listBills({ q });
@@ -74,6 +97,7 @@ async function loadBills(q) {
     const store = await getStore();
     const posted = store.postedTimeEntries ? await store.postedTimeEntries() : [];
     if (posted.length) bills.push(...timeBills(posted, await loadConfig()));
+    if (!demoMode()) bills.push(...await loadJournalBills(await loadConfig(), notes));
   }
   return bills;
 }
@@ -257,20 +281,27 @@ async function handleWebhook(req, res) {
 
   let payload;
   try { payload = JSON.parse(rawBody); } catch { return; }
-  if (!BILL_TOPICS.has(payload.topic) || !payload.data?.id) return;
+  const journal = JOURNAL_TOPICS.has(payload.topic);
+  if ((!journal && !BILL_TOPICS.has(payload.topic)) || !payload.data?.id) return;
 
   try {
+    if (journal) {
+      const found = await toJournalBills(linesOfEntry(await getJournalEntry(payload.data.id)), await loadConfig());
+      if (found.length) await processBills(found);
+      return;
+    }
     // Re-read the bill so we act on its current state, not the event snapshot.
     const bill = await getBill(payload.data.id);
     await processBills([bill]);
   } catch (err) {
-    console.log(JSON.stringify({ event: 'webhook_error', topic: payload.topic, billId: payload.data.id, error: err.message }));
+    console.log(JSON.stringify({ event: 'webhook_error', topic: payload.topic, id: payload.data.id, error: err.message }));
   }
 }
 
 async function screenContext(user) {
   const store = await getStore();
-  const [config, bills, invoiced, reclassed] = await Promise.all([loadConfig(), loadBills(), store.invoicedShares(), store.reclassedLines()]);
+  const notes = {};
+  const [config, bills, invoiced, reclassed] = await Promise.all([loadConfig(), loadBills(null, notes), store.invoicedShares(), store.reclassedLines()]);
   const plan = planBills(bills, config, { invoiced, reclassed });
   const [approvers, decisions, lineDecisions, runs, reclassAccounts, reclassRuns, timeReady] = await Promise.all([store.getApprovers(), store.latestDecisions(), store.latestLineDecisions(), store.listRuns(30), store.getReclassAccounts(), store.listReclass(30), store.listTimeEntries ? store.listTimeEntries({ status: 'imported' }).then((x) => x.filter((e) => !e.time_run_id).length) : 0]);
   const groups = withStatus(dealGroups(plan, config), approvers, decisions, lineDecisions).map((g) => ({ ...g, canDecide: canDecide(user, g) }));
@@ -278,6 +309,7 @@ async function screenContext(user) {
   return {
     config,
     plan,
+    journalError: notes.journalError || null,
     reclass: { waiting: waitingLines(plan, reclassed), accounts: reclassAccounts, runs: reclassRuns },
     timeReady,
     groups,
