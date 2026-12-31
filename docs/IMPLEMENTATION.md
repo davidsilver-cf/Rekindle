@@ -348,15 +348,15 @@ Inside Campfire's own records:
 | **Import** lists a deal or company as new when it isn't | Its name doesn't match the existing one (case and spacing are ignored, other differences aren't). Fix the spelling in the file; the preview's warnings point out likely misspellings |
 | **Import**: "Campfire refused part of this" | Nothing was saved in Rekindle. Whatever was already created in Campfire is listed, kept, and reused when you upload the file again. Check the app's Tags and Customers permissions (Step 3b) |
 | **Import** says creating needs writing on | The file has new deals or companies. Turn writing on (`REKINDLE_WRITE`), or remove those rows |
-| Time import: "no Campfire Employee or Vendor payee for …" | The person has no Employee payee, or it has no email and a different name | Add the Employee payee (or its email) in Campfire; Rekindle re-reads payees on every preview |
-| Time import: "… has no Hourly Cost Rate" | The Hourly Cost Rate is blank on their Employee payee | Enter it on the Employee payee record |
-| Time import: "no Class tag called …" | The value isn't a tag in that group (case and spacing are ignored) | Fix the spelling, or create the tag in Campfire |
-| Time import: no tag group columns in the template | Rekindle couldn't list the tag groups (Render's Logs show `tag_groups_failed`) | Check the app's Tags permission; the import still works without them |
-| Time: "Before time can be posted" | The recovery account, 13190's ID, the entity or the Professional Time tag isn't set | Settings → Workspace setup → Find in Campfire, or enter them there |
-| Workspace setup: **Find in Campfire** finds nothing, or says it couldn't read Campfire | The app can't list tag groups or accounts (Tags, Chart of Accounts permissions), or Campfire's tag group list is somewhere Rekindle doesn't look | Check Step 3b; enter the IDs by hand meanwhile |
-| MCP or time API: 401 "Unknown or revoked Rekindle API key" | Wrong key, or revoked | Make a new key on Settings → API keys |
-| MCP log_time: "This key logs time for … only" | A time key tried to log someone else's hours | Log it with that person's key, or an admin key |
-| Time history: **Check Campfire** | Rekindle couldn't tell whether the time JE posted | Search Campfire for the `RK-TM-…` reference; **It was posted** (with its ID) or **It wasn't posted** |
+| Time import: "no Campfire Employee or Vendor payee for …" | The person has no Employee payee, or it has no email and a different name. Add the Employee payee (or its email) in Campfire; Rekindle re-reads payees on every preview |
+| Time import: "… has no Hourly Cost Rate" | The Hourly Cost Rate is blank on their Employee payee. Enter it on the Employee payee record |
+| Time import: "no Class tag called …" | The value isn't a tag in that group (case and spacing are ignored). Fix the spelling, or create the tag in Campfire |
+| Time import: no tag group columns in the template | Rekindle couldn't list the tag groups (Render's Logs show `tag_groups_failed`). Check the app's Tags permission; the import still works without them |
+| Time: "Before time can be posted" | The recovery account, 13190's ID, the entity or the Professional Time tag isn't set. Settings → Workspace setup → Find in Campfire, or enter them there |
+| Workspace setup: **Find in Campfire** finds nothing, or says it couldn't read Campfire | The app can't list tag groups or accounts (Tags, Chart of Accounts permissions), or Campfire's tag group list is somewhere Rekindle doesn't look. Check Step 3b; enter the IDs by hand meanwhile |
+| MCP or time API: 401 "Unknown or revoked Rekindle API key" | Wrong key, or revoked. Make a new key on Settings → API keys |
+| MCP log_time: "This key logs time for … only" | A time key tried to log someone else's hours. Log it with that person's key, or an admin key |
+| Time history: **Check Campfire** | Rekindle couldn't tell whether the time JE posted. Search Campfire for the `RK-TM-…` reference; **It was posted** (with its ID) or **It wasn't posted** |
 | **Import**: "That looks like an Excel file" | In Excel, use **File › Save As › CSV**, or copy the cells and paste them on the Import page |
 
 ## Troubleshooting
@@ -388,7 +388,7 @@ Most problems show as a red banner in Rekindle or a line in Render's **Logs**; m
 | No **Payment Information** box on the PDF | The entity's Invoice Message is blank, or Campfire refused Rekindle's read of the entity (Render's Logs show `entity_message_failed`) | Fill in Invoice Message on the entity; for a refusal, check the app's permissions (Step 3b) and Settings → fallbacks. The invoice is created either way |
 | An invoice is due the day it's dated, with no terms | Its Campfire customer has no payment terms | Set **Terms** on the customer in Campfire (Settings → Payees → Edit → Show Additional Information). Later invoices follow them; for one already issued, change the terms and due date on the invoice in Campfire |
 | Invoice lines missing tags | Invoice made before tags were sent, or Campfire dropped them | **Re-apply tags** on the run or the invoice panel |
-| New bills don't stamp on their own | Webhook missing, or writing off | Step 3f; `REKINDLE_WRITE=true`; or Stamp from the queue |
+| New bills don't stamp on their own | Webhook missing, or writing off | Step 3g; `REKINDLE_WRITE=true`; or Stamp from the queue |
 | New deal: "Campfire refused part of this" | The app can't create tags or customers yet | Keep `CAMPFIRE_API_KEY` (Rekindle uses it for refused calls); try again: anything already created is reused |
 | The management company shows on Invoices | Its Campfire customer doesn't have the **Expensed** box ticked, or its Billback Customer tag isn't linked to that customer. Tick the box (Rekindle picks it up within 5 minutes); in the owners dropdown expensed customers show "(expensed)" |
 | A split line stays Allocated Pending Invoice after its invoices | Its expensed share hasn't been reclassed yet. Post it on Reclass; the line then becomes Billed |
