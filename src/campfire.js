@@ -3,6 +3,7 @@
 // one (refreshed automatically), else Authorization: Token <CAMPFIRE_API_KEY>.
 import { getStore } from './store.js';
 import { seal, unseal, refreshConnection } from './campfire-oauth.js';
+import { isJournalId, campfireIdOf, journalBill, linesOfEntry } from './journals.js';
 
 const BASE_URL = process.env.CAMPFIRE_BASE_URL || 'https://api.meetcampfire.com';
 
@@ -183,7 +184,10 @@ export async function listTags(group) {
   return all;
 }
 
-export function getBill(id) {
+// Card charges and other journal entries (journals.js) are read and written
+// here too, so everything that marks a bill's lines works on them.
+export async function getBill(id) {
+  if (isJournalId(id)) return journalBill(linesOfEntry(await getJournalEntry(campfireIdOf(id))));
   return request(`/coa/api/v1/bill/${id}`);
 }
 
@@ -192,12 +196,41 @@ export function getBill(id) {
 // PATCH on bills, falls back to a full PUT carrying the bill's own header
 // values unchanged, because PUT replaces the whole bill.
 export async function updateBill(update) {
+  if (isJournalId(update.billId)) return updateJournalLines(update);
   const path = `/coa/api/v1/bill/${update.billId}`;
   try {
     return await request(path, {}, { method: 'PATCH', body: { lines: update.lines } });
   } catch (err) {
     if (err.status !== 405) throw err;
     return request(path, {}, { method: 'PUT', body: { ...update.header, lines: update.lines } });
+  }
+}
+
+// Ledger lines on one account, whatever posted them except bills and invoices
+// (which Rekindle reads as bills, or created itself). all_time matters: without
+// it Campfire returns only the last six months.
+const NOT_JOURNALS = ['bill', 'void_bill', 'bill_payment', 'invoice', 'void_invoice', 'invoice_payment'];
+export async function listJournalLines(accountId) {
+  const limit = 5000;
+  const all = [];
+  for (let offset = 0; offset < 200_000; offset += limit) {
+    const page = await request('/coa/api/transaction', { account: accountId, all_time: true, journal_type__nin: NOT_JOURNALS, limit, offset });
+    const rows = Array.isArray(page) ? page : page.results || [];
+    all.push(...rows);
+    if (rows.length < limit) break;
+  }
+  return all;
+}
+
+// Set the tags on a journal entry's changed lines, one line at a time: the
+// entry itself, its amounts and its other lines are never sent back.
+async function updateJournalLines(update) {
+  const changed = new Set(update.changes.map((c) => c.lineId));
+  for (const line of update.lines.filter((l) => changed.has(l.id))) {
+    const want = [...new Set(line.tags.map((t) => Number(t.id)))];
+    const after = await request(`/coa/api/transaction/${campfireIdOf(line.id)}`, {}, { method: 'PATCH', body: { tag_ids: want } });
+    const got = Array.isArray(after?.tags) ? after.tags.filter((t) => !t.is_deleted).map((t) => Number(t.id)) : null;
+    if (got && (got.length !== want.length || want.some((id) => !got.includes(id)))) throw new Error(`Campfire didn't keep the tags on ${update.billNumber}`);
   }
 }
 

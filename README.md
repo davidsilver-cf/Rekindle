@@ -38,6 +38,7 @@ Sign in at the service's address with `REKINDLE_ADMIN_TOKEN`. Without `CAMPFIRE_
 ## How it decides
 
 - Only lines on account **13190 – Unbilled Receivable** with Billback Status **Pending** are touched.
+- **Card charges** (Ramp, Brex and other feeds post them as journal entries) on 13190 are read like bill lines; one with no Billback Status counts as Pending. Refunds net off. Other journal entries are read only when a line on 13190 is tagged Pending. Rekindle's own time and reclass entries, and the entries behind bills and invoices, are never picked up. Tags are written to the one journal line; amounts and other lines are never sent back.
 - **Billing Type:** the line's value always wins. Rekindle only fills a blank, from the deal's row in `config/rekindle.json`.
 - **Deal / Fund:** billed 100% to the deal's billback customer; Rekindle adds the Billback Customer tag if it's missing.
 - **Allocation:** split across the owners whose start/end dates cover the bill date. Amounts are worked in cents; leftover cents go to the largest share, so the split always adds back to the line.
@@ -70,7 +71,7 @@ The API key is only ever read from the `CAMPFIRE_API_KEY` environment variable (
 2. When asked, paste the Campfire API key into `CAMPFIRE_API_KEY`. Leave `CAMPFIRE_WEBHOOK_SECRET` blank for now.
 3. Open `https://<your-service>.onrender.com/health`. It should show `"write": false`.
 4. Open `https://<your-service>.onrender.com/dry-run?token=<REKINDLE_ADMIN_TOKEN>&bill=ABC_261106`. The token is under the service's **Environment** tab.
-5. In Campfire: **Settings → Developer → Webhooks → New Webhook**, URL `https://<your-service>.onrender.com/webhooks/campfire`, topics `Bill.created` and `Bill.updated`. Copy the signing token it shows into `CAMPFIRE_WEBHOOK_SECRET` on Render.
+5. In Campfire: **Settings → Developer → Webhooks → New Webhook**, URL `https://<your-service>.onrender.com/webhooks/campfire`, topics `Bill.created` and `Bill.updated`, plus `JournalEntry.created` and `JournalEntry.updated` to stamp card charges as they sync. Copy the signing token it shows into `CAMPFIRE_WEBHOOK_SECRET` on Render.
 6. When the dry run looks right, set `REKINDLE_WRITE=true`. Rekindle then stamps lines as bills are created or edited. `POST /run?token=…` stamps every bill with lines to bill back at once, paid or not.
 
 | Endpoint | What it does |
@@ -78,7 +79,7 @@ The API key is only ever read from the `CAMPFIRE_API_KEY` environment variable (
 | `GET /health` | Up? Writing on? |
 | `GET /dry-run?token=…[&bill=…]` | The dry-run report, live from Campfire |
 | `POST /run?token=…` | Process every bill with lines to bill back, paid or not (writes only if `REKINDLE_WRITE=true`) |
-| `POST /webhooks/campfire` | Campfire bill events; signature-checked |
+| `POST /webhooks/campfire` | Campfire bill and journal entry events; signature-checked |
 
 Rekindle's own write fires a `Bill.updated` event; the second pass finds nothing left to stamp, so it doesn't loop. The free Render plan sleeps when idle, so the first webhook after a quiet spell can take up to a minute.
 

@@ -140,3 +140,5 @@ Built and tested against a stand-in Campfire, not yet confirmed against the real
 - [ ] Workspace setup: Find in Campfire lists accounts from `/coa/api/account/balance-sheet` and finds 13190 by number
 - [ ] MCP: Ember (and Claude) connect to `/mcp` with a key, and log_time works
 - [ ] Time: the time journal entry posts with vendor and tags on each line
+- [ ] Card charges: a Ramp or Brex charge on 13190 comes back from `/coa/api/transaction` as type `credit_card`, with its tags and receipt
+- [ ] Card charges: the app connection may read and tag journal lines, and the tags stay after the next card sync

@@ -43,7 +43,7 @@ export const expensedShares = (l) => (l.billingType === 'Expense' ? [] : (l.bill
 
 // Lines with something still waiting for a reclass.
 export function waitingLines(plan, reclassed) {
-  return plan.lines.filter((l) => !l.exception && reclassCentsOf(l) > 0 && !reclassed.has(l.lineId));
+  return plan.lines.filter((l) => !l.exception && reclassCentsOf(l) !== 0 && !reclassed.has(l.lineId));
 }
 
 // What can't be reclassed yet, per line.
@@ -87,9 +87,12 @@ export function prepareReclass({ lines, accounts, config, date = todayET(), ref 
           tags: reclassLineTags(l.sourceTags, config, part.customer),
           bank_description: (part.note ? `${what} · ${part.note}` : what).slice(0, 250),
         };
-        const amt = money(part.cents);
-        transactions.push({ account: Number(accounts.get(Number(l.rechargeCategoryId)).account_id), debit_amount_native: amt, debit_amount: amt, ...common });
-        transactions.push({ account: Number(l.accountId), credit_amount_native: amt, credit_amount: amt, ...common });
+        const amt = money(Math.abs(part.cents));
+        const expense = Number(accounts.get(Number(l.rechargeCategoryId)).account_id);
+        // A refund goes the other way: Dr unbilled / Cr the expense account.
+        const [debit, credit] = part.cents < 0 ? [Number(l.accountId), expense] : [expense, Number(l.accountId)];
+        transactions.push({ account: debit, debit_amount_native: amt, debit_amount: amt, ...common });
+        transactions.push({ account: credit, credit_amount_native: amt, credit_amount: amt, ...common });
       }
     }
     const total = ls.reduce((s, l) => s + reclassCentsOf(l), 0);
