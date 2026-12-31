@@ -115,6 +115,7 @@ The steps below set these up in order.
    - A **Professional Time** tag in the Recharge Category tag group (note its ID). It labels time on the invoice and the PDF, and in Reclass it maps to the account time on an Expense deal moves to (usually the salaries account the recovery account sits under).
    - A **time recovery account**: a contra-expense account under salaries, for example 6090 Salary Recoveries. Posting time credits it. Note its ID, and the ID of 13190.
 8. **AP process.** Make sure AP codes reimbursable lines to 13190 with a Deals tag, a Recharge Category, and Billback Status = Pending. If the firm has already tagged older bills Pending, change the lines it billed back before Rekindle to **Historical**: Rekindle reads every Pending line, including those on bills already paid.
+9. **Card charges (Ramp, Brex).** In Ramp or Brex, code each reimbursable charge to 13190 with a Deals tag and a Recharge Category. No Billback Status is needed: Rekindle treats a card charge on 13190 with no status as Pending. Before go-live, tag card charges on 13190 that the firm already billed back as **Historical**, or they'll show as Pending. Refunds coded the same way net off the customer's next invoice. Any other journal entry on 13190 is read only if its line is tagged Pending.
 
 The IDs go into Rekindle on **Settings → Workspace setup** after Step 3, not into the repo. Invoice branding (from name, address, terms, accent color) is still in `config/rekindle.json` for now.
 
@@ -167,7 +168,7 @@ Give the app only what Rekindle uses; everything else stays No access.
 | --- | --- | --- |
 | Accounting | Bills | Write |
 | Accounting | Invoices | Write (not Draft); also lets the Dashboard read invoices and payments |
-| Accounting | Journal Entries | Write (reclass entries) |
+| Accounting | Journal Entries | Write (reclass entries; reading and tagging card charges) |
 | Organization | Tags (Write, to create deals and billback customers), Custom Fields, Departments, Entities, Products and Services, Chart of Accounts, Vendors and Payees | Read |
 | Identity | openid, email, profile | On |
 
@@ -210,7 +211,7 @@ Rekindle can't check the custom fields themselves (Billing Type on bill lines, E
 
 ### 3g. Webhook
 
-In Campfire, **Settings → Developer → Webhooks → New Webhook**: URL `https://<host>/webhooks/campfire`, topics **Bill.created** and **Bill.updated**. Put its signing token in Render as `CAMPFIRE_WEBHOOK_SECRET`. From then on, lines are stamped as soon as a bill is saved.
+In Campfire, **Settings → Developer → Webhooks → New Webhook**: URL `https://<host>/webhooks/campfire`, topics **Bill.created** and **Bill.updated**, plus **JournalEntry.created** and **JournalEntry.updated** if the firm bills back card charges. Put its signing token in Render as `CAMPFIRE_WEBHOOK_SECRET`. From then on, lines are stamped as soon as a bill is saved or a card charge syncs.
 
 ## Step 4 — Set up deals, test, go live
 
